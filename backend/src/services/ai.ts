@@ -1,0 +1,264 @@
+import { GoogleGenAI } from '@google/genai';
+import { pool } from '../db/pool.js';
+import { publishMatchEvent } from './redis.js';
+import { computeScoreboard } from './scoreboard.js';
+
+const MODEL = 'gemini-2.5-flash';
+
+function getClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey.trim() === '') return null;
+  return new GoogleGenAI({ apiKey });
+}
+
+export interface BallInput {
+  id?: string;
+  matchId: string;
+  seq: number;
+  innings: number;
+  overNum: number;
+  ballNum: number;
+  batsman: string;
+  bowler: string;
+  runs: number;
+  extras?: number;
+  extraType?: string | null;
+  isWicket?: boolean;
+  wicketType?: string | null;
+  dismissedPlayer?: string | null;
+  shotType?: string | null;
+}
+
+function fallbackBallCommentary(ball: BallInput): string {
+  const overLabel = `${ball.overNum}.${ball.ballNum}`;
+  if (ball.isWicket) {
+    const how = ball.wicketType ? ` (${ball.wicketType})` : '';
+    const who = ball.dismissedPlayer || ball.batsman;
+    return `${overLabel} WICKET! ${ball.bowler} removes ${who}${how}.`;
+  }
+  if (ball.runs === 6) {
+    return `${overLabel} SIX! ${ball.batsman} launches ${ball.bowler} over the ropes!`;
+  }
+  if (ball.runs === 4) {
+    return `${overLabel} FOUR! ${ball.batsman} finds the boundary off ${ball.bowler}.`;
+  }
+  if (ball.extras && ball.extras > 0) {
+    return `${overLabel} ${ball.extraType || 'Extra'}! ${ball.runs + ball.extras} run(s) added.`;
+  }
+  if (ball.runs === 0) {
+    return `${overLabel} Dot ball. ${ball.bowler} keeps ${ball.batsman} quiet.`;
+  }
+  return `${overLabel} ${ball.runs} run(s) taken by ${ball.batsman} off ${ball.bowler}.`;
+}
+
+export async function generateBallCommentary(ball: BallInput): Promise<void> {
+  let commentary = fallbackBallCommentary(ball);
+  const client = getClient();
+
+  if (client) {
+    try {
+      const prompt = `Generate a punchy 1-line cricket commentary (max 25 words) using ONLY this ball data. Do not invent any player stats, weather, or context not present.\nData: ${JSON.stringify(ball)}`;
+      const res = await client.models.generateContent({
+        model: MODEL,
+        contents: prompt,
+      });
+      const text = res.text?.trim();
+      if (text) commentary = text.split('\n')[0].trim();
+    } catch (err) {
+      console.error('Gemini ball commentary error, using fallback:', err);
+    }
+  }
+
+  try {
+    await pool.query(
+      'UPDATE balls SET commentary = $1 WHERE match_id = $2 AND seq = $3',
+      [commentary, ball.matchId, ball.seq]
+    );
+    await publishMatchEvent(ball.matchId, {
+      type: 'commentary_update',
+      matchId: ball.matchId,
+      seq: ball.seq,
+      commentary,
+    });
+  } catch (err) {
+    console.error('Failed to persist/publish ball commentary:', err);
+  }
+}
+
+const BLOCKED_TERMS = [
+  'fuck',
+  'shit',
+  'bitch',
+  'asshole',
+  'bastard',
+  'dick',
+  'cunt',
+  'slut',
+  'whore',
+  'nigger',
+  'faggot',
+  'retard',
+  'kill yourself',
+  'kys',
+];
+
+function fallbackModerate(text: string): { allowed: boolean; reason?: string } {
+  const lower = text.toLowerCase();
+  for (const term of BLOCKED_TERMS) {
+    const regex = new RegExp(`\\b${term.replace(/\s+/g, '\\s+')}\\b`, 'i');
+    if (regex.test(lower)) {
+      return { allowed: false, reason: 'Contains profanity or abusive language' };
+    }
+  }
+  return { allowed: true };
+}
+
+export async function moderateChatMessage(
+  text: string
+): Promise<{ allowed: boolean; reason?: string }> {
+  const localCheck = fallbackModerate(text);
+  if (!localCheck.allowed) return localCheck;
+
+  const client = getClient();
+  if (!client) return { allowed: true };
+
+  try {
+    const res = await client.models.generateContent({
+      model: MODEL,
+      contents: `Classify whether this cricket live-chat message contains abuse, hate speech, harassment, or severe profanity. Reply with JSON only: {"allowed": boolean, "reason": string}.\nMessage: ${JSON.stringify(text)}`,
+    });
+    const raw = res.text?.trim() || '';
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const parsed = JSON.parse(jsonMatch[0]);
+      if (typeof parsed.allowed === 'boolean') {
+        return {
+          allowed: parsed.allowed,
+          reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
+        };
+      }
+    }
+  } catch (err) {
+    console.error('Gemini moderation error, using fallback:', err);
+  }
+
+  return localCheck;
+}
+
+export async function answerMatchQuestion(
+  matchId: string,
+  question: string
+): Promise<string> {
+  const [scoreboard, ballsRes] = await Promise.all([
+    computeScoreboard(matchId),
+    pool.query(
+      `SELECT seq, innings, over_num, ball_num, batsman, bowler, runs_off_bat AS runs, extras, extra_type, is_wicket, wicket_type, dismissed_player, commentary
+       FROM balls
+       WHERE match_id = $1
+       ORDER BY seq DESC
+       LIMIT 120`,
+      [matchId]
+    ),
+  ]);
+
+  const groundedData = {
+    scoreboard,
+    recentBalls: ballsRes.rows,
+  };
+
+  const client = getClient();
+  if (!client) {
+    const inn = scoreboard?.[scoreboard.length - 1];
+    if (!inn) {
+      return 'The match data does not have any recorded deliveries yet.';
+    }
+    return `Based on the match data: Innings ${inn.innings} is ${inn.runs}/${inn.wickets} in ${inn.overs} overs. (AI key not configured for detailed Q&A.)`;
+  }
+
+  try {
+    const systemInstruction =
+      'You are a strict cricket match data assistant. Answer ONLY from the provided JSON match data. Never invent numbers, players, or events. If the provided match data cannot answer the question, explicitly state that the match data does not have that information.';
+    const res = await client.models.generateContent({
+      model: MODEL,
+      config: { systemInstruction },
+      contents: `Match Data:\n${JSON.stringify(groundedData)}\n\nQuestion: ${question}`,
+    });
+    const answer = res.text?.trim();
+    if (answer) return answer;
+  } catch (err) {
+    console.error('Gemini ask-the-match error:', err);
+  }
+
+  return 'The match data does not have enough information or the AI service is currently unavailable.';
+}
+
+export async function generateInningsSummary(
+  matchId: string,
+  innings: number
+): Promise<void> {
+  const ballsRes = await pool.query(
+    `SELECT seq, over_num, ball_num, batsman, bowler, runs_off_bat AS runs, extras, is_wicket, wicket_type, dismissed_player
+     FROM balls
+     WHERE match_id = $1 AND innings = $2
+     ORDER BY seq ASC`,
+    [matchId, innings]
+  );
+  const balls = ballsRes.rows;
+
+  const totalRuns = balls.reduce(
+    (sum: number, b: { runs: number; extras?: number }) =>
+      sum + (b.runs || 0) + (b.extras || 0),
+    0
+  );
+  const totalWickets = balls.filter((b: { is_wicket: boolean }) => b.is_wicket).length;
+  const fours = balls.filter((b: { runs: number }) => b.runs === 4).length;
+  const sixes = balls.filter((b: { runs: number }) => b.runs === 6).length;
+
+  let summary = `Innings ${innings} concluded at ${totalRuns}/${totalWickets} with ${fours} fours and ${sixes} sixes.`;
+  let highlights: string[] = [
+    `Total score: ${totalRuns}/${totalWickets}`,
+    `Boundaries hit: ${fours} fours, ${sixes} sixes`,
+    `Total deliveries bowled: ${balls.length}`,
+  ];
+
+  const client = getClient();
+  if (client && balls.length > 0) {
+    try {
+      const res = await client.models.generateContent({
+        model: MODEL,
+        contents: `Summarize this cricket innings using ONLY the provided data. Return JSON only: {"summary": string, "highlights": [string, string, string]}.\nStats: ${totalRuns}/${totalWickets}, ${fours} fours, ${sixes} sixes.\nBalls: ${JSON.stringify(balls.slice(-40))}`,
+      });
+      const raw = res.text?.trim() || '';
+      const match = raw.match(/\{[\s\S]*\}/);
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        if (typeof parsed.summary === 'string' && Array.isArray(parsed.highlights)) {
+          summary = parsed.summary;
+          highlights = parsed.highlights.slice(0, 3).map(String);
+        }
+      }
+    } catch (err) {
+      console.error('Gemini innings summary error, using fallback:', err);
+    }
+  }
+
+  try {
+    await pool.query(
+      `INSERT INTO innings_summaries (match_id, innings, summary, highlights)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (match_id, innings)
+       DO UPDATE SET summary = EXCLUDED.summary, highlights = EXCLUDED.highlights`,
+      [matchId, innings, summary, JSON.stringify(highlights)]
+    );
+
+    await publishMatchEvent(matchId, {
+      type: 'innings_summary',
+      matchId,
+      innings,
+      summary,
+      highlights,
+    });
+  } catch (err) {
+    console.error('Failed to store/publish innings summary:', err);
+  }
+}
