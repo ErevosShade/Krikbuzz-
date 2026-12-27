@@ -84,3 +84,19 @@ export function subscribeMatchEvents(handler: MatchEventHandler): () => void {
     localEmitter.off('match_event', handler);
   };
 }
+
+export async function tryAcquireLock(key: string, ttlMs: number): Promise<boolean> {
+  if (redisAvailable && pubClient) {
+    try {
+      const result = await pubClient.set(key, '1', 'PX', ttlMs, 'NX');
+      return result === 'OK';
+    } catch {
+      return true;
+    }
+  }
+  return true;
+}
+
+export function isRedisConnected(): boolean {
+  return redisAvailable;
+}

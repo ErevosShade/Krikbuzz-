@@ -2,8 +2,26 @@ import pg from 'pg';
 
 const { Pool } = pg;
 
+function resolveSslConfig(): pg.PoolConfig['ssl'] {
+  const url = process.env.DATABASE_URL || '';
+  if (!url || url.includes('localhost') || url.includes('127.0.0.1') || url.includes('sslmode=disable')) {
+    return undefined;
+  }
+  if (
+    process.env.DATABASE_SSL === 'true' ||
+    url.includes('sslmode=require') ||
+    url.includes('supabase.') ||
+    url.includes('neon.tech') ||
+    url.includes('render.com')
+  ) {
+    return { rejectUnauthorized: false };
+  }
+  return undefined;
+}
+
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  ssl: resolveSslConfig(),
 });
 
 export async function initDb(): Promise<void> {

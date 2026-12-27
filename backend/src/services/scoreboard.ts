@@ -28,7 +28,7 @@ export interface InningsScoreboard {
   bowlers: BowlerStats[];
 }
 
-function formatOvers(legalBalls: number): string {
+export function formatOvers(legalBalls: number): string {
   return `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`;
 }
 

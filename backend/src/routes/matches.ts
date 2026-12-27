@@ -3,6 +3,7 @@ import { pool } from '../db/index.js';
 import { requireAuth, requireAdmin } from '../middleware/auth.js';
 import { computeScoreboard } from '../services/scoreboard.js';
 import { simulateNextBall } from '../services/simulator.js';
+import { handleBallCreated } from '../services/ballHandler.js';
 
 export const matchesRouter = Router();
 
@@ -61,7 +62,7 @@ matchesRouter.get('/:id/scorecard', async (req, res) => {
 
 matchesRouter.post('/:id/simulate', requireAuth, requireAdmin, async (req, res) => {
   try {
-    const ball = await simulateNextBall(String(req.params.id));
+    const ball = await simulateNextBall(String(req.params.id), handleBallCreated);
     if (!ball) {
       res.status(400).json({ error: 'Match innings already completed' });
       return;
