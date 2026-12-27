@@ -2,6 +2,7 @@ import "./env.js";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import express from "express";
 import cors from "cors";
 import { initDb } from "./db/pool.js";
@@ -31,7 +32,8 @@ app.use("/api/matches", predictionsRouter);
 app.use("/api/matches", chatRouter);
 app.use("/api/matches", askRouter);
 
-const frontendDist = path.resolve(import.meta.dirname, "../../frontend/dist");
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const frontendDist = path.resolve(__dirname, "../../frontend/dist");
 if (fs.existsSync(path.join(frontendDist, "index.html"))) {
   app.use(express.static(frontendDist));
   app.get("*", (req, res, next) => {
