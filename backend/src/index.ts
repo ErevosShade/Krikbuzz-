@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import cors from "cors";
-import { initDb } from "./db/pool.js";
+import { initDb, pool } from "./db/pool.js";
 import { seedDb } from "./db/seed.js";
 import { authRouter } from "./routes/auth.js";
 import { matchesRouter } from "./routes/matches.js";
@@ -15,6 +15,7 @@ import { askRouter } from "./routes/ask.js";
 import { setupWebSocketHub } from "./ws/hub.js";
 import { startDemoSimulator } from "./services/simulator.js";
 import { handleBallCreated } from "./services/ballHandler.js";
+import { clearMatchBallCache, getMaxCachedBallSeq } from "./services/redis.js";
 
 const PORT = Number(process.env.PORT ?? 3001);
 
@@ -51,6 +52,17 @@ setupWebSocketHub(server);
 async function bootstrap(): Promise<void> {
   await initDb();
   await seedDb();
+
+  const cachedMax = await getMaxCachedBallSeq("demo");
+  if (cachedMax !== null) {
+    const { rows } = await pool.query<{ max_seq: string }>(
+      `SELECT COALESCE(MAX(seq), 0) AS max_seq FROM balls WHERE match_id = 'demo'`
+    );
+    if (Number(rows[0]?.max_seq ?? 0) !== cachedMax) {
+      await clearMatchBallCache("demo");
+    }
+  }
+
   startDemoSimulator(handleBallCreated);
 
   server.listen(PORT, () => {

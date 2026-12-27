@@ -176,3 +176,15 @@ export async function clearMatchBallCache(matchId: string): Promise<void> {
     // Best-effort
   }
 }
+
+export async function getMaxCachedBallSeq(matchId: string): Promise<number | null> {
+  if (!redisAvailable || !pubClient) return null;
+  try {
+    const key = `${BALLS_CACHE_PREFIX}${matchId}`;
+    const latest = await pubClient.zrange(key, -1, -1, 'WITHSCORES');
+    if (latest.length < 2) return null;
+    return Number(latest[1]);
+  } catch {
+    return null;
+  }
+}
