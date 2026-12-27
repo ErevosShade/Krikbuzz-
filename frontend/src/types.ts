@@ -76,6 +76,19 @@ export interface Prediction {
   points?: number;
 }
 
+export interface PredictionResult {
+  id: string | number;
+  matchId: string;
+  innings: number;
+  overNum: number;
+  bucket: PredictionBucket;
+  points: number;
+  scored: boolean;
+  actualRuns: number;
+  actualBucket: PredictionBucket | null;
+  createdAt: string;
+}
+
 export interface LeaderboardEntry {
   userId: string;
   name: string;

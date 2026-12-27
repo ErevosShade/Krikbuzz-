@@ -7,6 +7,7 @@ import type {
   Match,
   Prediction,
   PredictionBucket,
+  PredictionResult,
   User,
 } from "./types";
 
@@ -127,6 +128,12 @@ export async function submitPrediction(
     method: "POST",
     body: JSON.stringify({ innings, over, bucket }),
   });
+}
+
+export async function getMyPredictions(
+  matchId: string
+): Promise<{ predictions: PredictionResult[] }> {
+  return request(`/api/matches/${encodeURIComponent(matchId)}/predictions`);
 }
 
 export async function getLeaderboard(

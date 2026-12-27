@@ -86,6 +86,44 @@ predictionsRouter.post(
   }
 );
 
+predictionsRouter.get(
+  '/:id/predictions',
+  requireAuth,
+  async (req: AuthRequest, res: Response): Promise<void> => {
+    const matchId = req.params.id;
+    const userId = req.user?.id;
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+
+    try {
+      const result = await pool.query(
+        `SELECT p.id, p.match_id AS "matchId", p.innings, p.over_num AS "overNum",
+                p.bucket, p.points::int, p.scored, p.created_at AS "createdAt",
+                COALESCE(SUM(b.runs_off_bat + b.extras), 0)::int AS "actualRuns"
+         FROM predictions p
+         LEFT JOIN balls b
+           ON b.match_id = p.match_id AND b.innings = p.innings AND b.over_num = p.over_num
+         WHERE p.match_id = $1 AND p.user_id = $2
+         GROUP BY p.id
+         ORDER BY p.innings DESC, p.over_num DESC
+         LIMIT 20`,
+        [matchId, userId]
+      );
+
+      const predictions = result.rows.map((r) => ({
+        ...r,
+        actualBucket: r.scored ? getBucketForRuns(Number(r.actualRuns)) : null,
+      }));
+      res.json({ predictions });
+    } catch (err) {
+      console.error('Get user predictions error:', err);
+      res.status(500).json({ error: 'Failed to load predictions' });
+    }
+  }
+);
+
 predictionsRouter.get('/:id/leaderboard', async (req, res: Response): Promise<void> => {
   const matchId = req.params.id;
   try {

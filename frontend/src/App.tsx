@@ -6,6 +6,7 @@ import {
   getChat,
   getLeaderboard,
   getMatches,
+  getMyPredictions,
   getScorecard,
   getStoredToken,
   login,
@@ -24,6 +25,7 @@ import type {
   LeaderboardEntry,
   Match,
   PredictionBucket,
+  PredictionResult,
   User,
 } from "./types";
 
@@ -74,6 +76,7 @@ export default function App() {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   // Predict state
+  const [myPredictions, setMyPredictions] = useState<PredictionResult[]>([]);
   const [lockedOverKey, setLockedOverKey] = useState<string | null>(null);
   const [selectedBucket, setSelectedBucket] = useState<PredictionBucket | null>(null);
   const [predictStatus, setPredictStatus] = useState<string | null>(null);
@@ -278,12 +281,18 @@ export default function App() {
     getLeaderboard(selectedMatchId)
       .then((res) => setLeaderboard(res.leaderboard))
       .catch(() => {});
+    if (getStoredToken()) {
+      getMyPredictions(selectedMatchId)
+        .then((res) => setMyPredictions(res.predictions))
+        .catch(() => {});
+    }
   }, [selectedMatchId]);
 
   const handleMatchReset = useCallback(() => {
     setBalls([]);
     setSummaries([]);
     setLeaderboard([]);
+    setMyPredictions([]);
     setScorecard(null);
     setLockedOverKey(null);
     setSelectedBucket(null);
@@ -348,7 +357,27 @@ export default function App() {
     setStoredToken(null);
     localStorage.removeItem(USER_KEY);
     setUser(null);
+    setMyPredictions([]);
+    setLockedOverKey(null);
+    setSelectedBucket(null);
+    setPredictStatus(null);
   };
+
+  useEffect(() => {
+    if (!selectedMatchId || !user || !getStoredToken()) {
+      setMyPredictions([]);
+      return;
+    }
+    let cancelled = false;
+    getMyPredictions(selectedMatchId)
+      .then((res) => {
+        if (!cancelled) setMyPredictions(res.predictions);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedMatchId, user]);
 
   const handleSimulateBall = async () => {
     if (!selectedMatchId) return;
@@ -374,7 +403,16 @@ export default function App() {
   }, [currentInningsBalls]);
   const noOversLeft = nextOverNum >= totalOvers;
   const overKey = `${currentInnings}-${nextOverNum}`;
-  const isOverLocked = lockedOverKey === overKey || noOversLeft;
+  const existingOverPrediction = useMemo(
+    () =>
+      myPredictions.find(
+        (p) => p.innings === currentInnings && p.overNum === nextOverNum
+      ) ?? null,
+    [myPredictions, currentInnings, nextOverNum]
+  );
+  const activeSelectedBucket = existingOverPrediction?.bucket ?? selectedBucket;
+  const isOverLocked =
+    lockedOverKey === overKey || existingOverPrediction !== null || noOversLeft;
   const battingTeam =
     currentInnings === 1
       ? (selectedMatch?.team_a ?? "Team A")
@@ -399,8 +437,14 @@ export default function App() {
       setPredictStatus(
         `Locked in "${bucket}" for Over ${nextOverNum + 1} (${nextOverNum}.1–${nextOverNum}.6)`
       );
-      const lb = await getLeaderboard(selectedMatchId);
+      const [lb, mine] = await Promise.all([
+        getLeaderboard(selectedMatchId),
+        getMyPredictions(selectedMatchId).catch(() => ({ predictions: [] })),
+      ]);
       setLeaderboard(lb.leaderboard);
+      if (mine.predictions.length > 0) {
+        setMyPredictions(mine.predictions);
+      }
     } catch (err) {
       setPredictError(err instanceof Error ? err.message : "Prediction failed");
     }
@@ -930,7 +974,7 @@ export default function App() {
                     disabled={isOverLocked}
                     onClick={() => handlePredict(bucket)}
                     className={`rounded-xl border py-3 text-sm font-bold transition-all duration-150 active:scale-[0.97] ${
-                      selectedBucket === bucket && isOverLocked
+                      activeSelectedBucket === bucket && isOverLocked
                         ? "border-emerald-500 bg-emerald-500/20 text-emerald-300"
                         : "border-neutral-700 bg-neutral-800 text-neutral-200 hover:border-emerald-500/50 hover:bg-neutral-800/80 disabled:opacity-50"
                     }`}
@@ -940,9 +984,10 @@ export default function App() {
                 ))}
               </div>
 
-              {predictStatus && isOverLocked && (
+              {(predictStatus || existingOverPrediction) && isOverLocked && !noOversLeft && (
                 <p className="animate-ball-in mt-2.5 text-xs font-medium text-emerald-400">
-                  {predictStatus}
+                  {predictStatus ??
+                    `Locked in "${existingOverPrediction?.bucket}" for Over ${nextOverNum + 1} (${nextOverNum}.1–${nextOverNum}.6)`}
                 </p>
               )}
               {predictError && (
@@ -951,6 +996,54 @@ export default function App() {
                 </p>
               )}
             </div>
+
+            {user && (
+              <div className="rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4">
+                <h2 className="text-sm font-semibold text-white">Your Predictions</h2>
+                {myPredictions.length === 0 ? (
+                  <p className="mt-2 text-xs text-neutral-400">
+                    Pick a bucket above before the next over begins.
+                  </p>
+                ) : (
+                  <ul className="mt-3 divide-y divide-neutral-800/80 tabular-nums">
+                    {myPredictions.map((p) => {
+                      const badge = !p.scored
+                        ? { text: "Pending", cls: "bg-amber-500/15 text-amber-300 border-amber-500/30" }
+                        : p.points === 10
+                          ? { text: "+10 pts · Exact", cls: "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" }
+                          : p.points === 3
+                            ? { text: "+3 pts · Close", cls: "bg-sky-500/15 text-sky-300 border-sky-500/30" }
+                            : { text: "0 pts · Miss", cls: "bg-neutral-800 text-neutral-400 border-neutral-700" };
+                      return (
+                        <li
+                          key={p.id}
+                          className="animate-ball-in flex items-center justify-between gap-3 py-2.5 text-xs"
+                        >
+                          <div>
+                            <p className="font-semibold text-neutral-200">
+                              Inn {p.innings} · Over {p.overNum + 1}{" "}
+                              <span className="font-normal text-neutral-400">
+                                (Pick: {p.bucket})
+                              </span>
+                            </p>
+                            {p.scored && (
+                              <p className="mt-0.5 text-[11px] text-neutral-400">
+                                Actual: {p.actualRuns} runs ({p.actualBucket})
+                              </p>
+                            )}
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badge.cls}`}
+                          >
+                            {badge.text}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            )}
 
             <div className="rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4">
               <h2 className="text-sm font-semibold text-white">Live Leaderboard</h2>
