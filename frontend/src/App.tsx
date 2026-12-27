@@ -44,6 +44,50 @@ function getStoredUser(): User | null {
   }
 }
 
+function renderInlineFormatted(text: string): React.ReactNode[] {
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-white">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code key={idx} className="rounded bg-neutral-800 px-1 py-0.5 text-xs text-emerald-300">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return part;
+  });
+}
+
+function FormattedAiAnswer({ text }: { text: string }) {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  return (
+    <div className="space-y-1.5 text-sm leading-relaxed text-neutral-200">
+      {lines.map((line, i) => {
+        const cleaned = line.replace(/^#{1,6}\s+/, "");
+        if (cleaned.startsWith("- ") || cleaned.startsWith("* ")) {
+          return (
+            <div key={i} className="flex gap-2 pl-1">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" />
+              <span>{renderInlineFormatted(cleaned.slice(2))}</span>
+            </div>
+          );
+        }
+        return <p key={i}>{renderInlineFormatted(cleaned)}</p>;
+      })}
+    </div>
+  );
+}
+
 export default function App() {
   const [user, setUser] = useState<User | null>(() => getStoredUser());
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -1196,8 +1240,8 @@ export default function App() {
             )}
 
             {askAnswer && !askLoading && (
-              <div className="animate-ball-in rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4 text-sm leading-relaxed text-neutral-200">
-                {askAnswer}
+              <div className="animate-ball-in rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4">
+                <FormattedAiAnswer text={askAnswer} />
               </div>
             )}
           </section>

@@ -178,7 +178,7 @@ export async function answerMatchQuestion(
   if (client) {
     try {
       const systemInstruction =
-        'You are a strict cricket match data assistant. Answer ONLY from the provided JSON match data. Never invent numbers, players, venues, weather, toss results, or events not present in the JSON. If the provided match data cannot answer the question, explicitly state that the match data does not have that information.';
+        'You are a strict cricket match data assistant. Answer ONLY from the provided JSON match data. Never invent numbers, players, venues, weather, toss results, or events not present in the JSON. If the provided match data cannot answer the question, explicitly state that the match data does not have that information. Format your reply in clean, concise plain text without markdown asterisks (**), hashtags (#), or code blocks; put list items on separate lines starting with "- ".';
       const res = await client.models.generateContent({
         model: MODEL,
         config: { systemInstruction },
