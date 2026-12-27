@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: node
+    plan: free
+    healthCheckPath: /api/health
+    buildCommand: cd frontend && npm install && npm run build && cd ../backend && npm install && npm run build
+    startCommand: cd backend && npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: krikbuzz-redis
+          property: connectionString
+      - key: GEMINI_API_KEY
+        sync: false
+
+  - type: keyvalue
+    name: krikbuzz-redis
+    plan: free
+    ipAllowList: []

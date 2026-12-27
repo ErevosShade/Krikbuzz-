@@ -26,11 +26,11 @@ flowchart LR
 ## Data Model Summary
 
 - **`users`**: `id`, `email`, `password_hash`, `name`, `role` (`fan` | `admin`), `created_at`
-- **`matches`**: `id`, `title`, `team_a`, `team_b`, `status`, `current_innings`, `score_a`, `wickets_a`, `overs_a`, `score_b`, `wickets_b`, `overs_b`, `created_at`
-- **`balls`**: `id`, `match_id`, `seq` (monotonic per match), `innings`, `over_num`, `ball_num`, `batsman`, `bowler`, `runs`, `is_wicket`, `extras`, `commentary`, `created_at`
-- **`predictions`**: `id`, `match_id`, `user_id`, `innings`, `over_num`, `bucket` (`0-5` | `6-10` | `11+`), `points`, `resolved`, `created_at`
+- **`matches`**: `id`, `title`, `team_a`, `team_b`, `status`, `current_innings`, `total_overs`, `created_at`
+- **`balls`**: `id`, `match_id`, `seq` (monotonic per match), `innings`, `over_num`, `ball_num`, `is_legal`, `batsman`, `bowler`, `runs_off_bat`, `extras`, `extra_type`, `is_wicket`, `wicket_type`, `dismissed_player`, `commentary`, `created_at`
+- **`predictions`**: `id`, `match_id`, `user_id`, `innings`, `over_num`, `bucket` (`0-5` | `6-10` | `11+`), `points`, `scored`, `created_at`
 - **`chat_messages`**: `id`, `match_id`, `user_id`, `user_name`, `text`, `created_at`
-- **`innings_summaries`**: `id`, `match_id`, `innings`, `summary`, `created_at`
+- **`innings_summaries`**: `id`, `match_id`, `innings`, `summary`, `highlights`, `created_at`
 
 ## Key Design Trade-offs & Walkthroughs
 
