@@ -32,32 +32,40 @@ export async function simulateNextBall(
 
   try {
     await client.query('BEGIN');
+    // Must acquire advisory lock in its own statement so subsequent SELECTs take a fresh snapshot after lock release
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [matchId]);
 
-    const { rows: lastRows } = await client.query(
-      `SELECT seq, innings, over_num, ball_num
-       FROM balls
-       WHERE match_id = $1
-       ORDER BY seq DESC
-       LIMIT 1`,
+    const { rows: stateRows } = await client.query(
+      `WITH last_ball AS (
+         SELECT seq, innings
+         FROM balls
+         WHERE match_id = $1
+         ORDER BY seq DESC
+         LIMIT 1
+       ),
+       target_inn AS (
+         SELECT COALESCE((SELECT innings FROM last_ball), 1) AS inn
+       ),
+       inn_stats AS (
+         SELECT
+           COUNT(*) FILTER (WHERE extra_type IS DISTINCT FROM 'wide' AND extra_type IS DISTINCT FROM 'noball') AS legal_balls,
+           COUNT(*) FILTER (WHERE is_wicket = true) AS wickets
+         FROM balls, target_inn
+         WHERE match_id = $1 AND innings = target_inn.inn
+       )
+       SELECT
+         COALESCE((SELECT seq FROM last_ball), 0) AS last_seq,
+         (SELECT inn FROM target_inn) AS current_innings,
+         (SELECT legal_balls FROM inn_stats) AS legal_balls,
+         (SELECT wickets FROM inn_stats) AS wickets`,
       [matchId]
     );
 
-    const last = lastRows[0];
-    const seq = last ? Number(last.seq) + 1 : 1;
-    let innings = last ? Number(last.innings) : 1;
-
-    const { rows: innStats } = await client.query(
-      `SELECT
-         COUNT(*) FILTER (WHERE extra_type IS DISTINCT FROM 'wide' AND extra_type IS DISTINCT FROM 'noball') AS legal_balls,
-         COUNT(*) FILTER (WHERE is_wicket = true) AS wickets
-       FROM balls
-       WHERE match_id = $1 AND innings = $2`,
-      [matchId, innings]
-    );
-
-    let legalBalls = Number(innStats[0]?.legal_balls || 0);
-    let wickets = Number(innStats[0]?.wickets || 0);
+    const state = stateRows[0];
+    const seq = Number(state.last_seq) + 1;
+    let innings = Number(state.current_innings);
+    let legalBalls = Number(state.legal_balls || 0);
+    let wickets = Number(state.wickets || 0);
 
     if (legalBalls >= 120 || wickets >= 10) {
       if (innings === 1) {
@@ -82,16 +90,17 @@ export async function simulateNextBall(
     const { runsOffBat, extras, extraType, isLegal, isWicket } = pickOutcome();
 
     const { rows: inserted } = await client.query(
-      `INSERT INTO balls (match_id, seq, innings, over_num, ball_num, is_legal, batsman, bowler, runs_off_bat, extras, extra_type, is_wicket)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-       RETURNING *`,
+      `WITH ins AS (
+         INSERT INTO balls (match_id, seq, innings, over_num, ball_num, is_legal, batsman, bowler, runs_off_bat, extras, extra_type, is_wicket)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         RETURNING *
+       ),
+       upd_match AS (
+         UPDATE matches SET current_innings = $3 WHERE id = $1 AND current_innings <> $3
+       )
+       SELECT * FROM ins`,
       [matchId, seq, innings, overNum, ballNum, isLegal, batsman, bowler, runsOffBat, extras, extraType, isWicket]
     );
-
-    await client.query(`UPDATE matches SET current_innings = $1 WHERE id = $2 AND current_innings <> $1`, [
-      innings,
-      matchId,
-    ]);
 
     await client.query('COMMIT');
     ball = { ...inserted[0], seq: Number(inserted[0].seq) };
