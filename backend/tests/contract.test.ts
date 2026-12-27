@@ -83,7 +83,7 @@ test("Krikbuzz Live API Contract", async (t) => {
     assert.ok(Array.isArray(body?.balls));
   });
 
-  await t.test("POST /api/matches/demo/predictions submits a prediction", async () => {
+  await t.test("POST /api/matches/demo/predictions submits a prediction and prevents duplicates", async () => {
     const { status, body } = await request(
       "/api/matches/demo/predictions",
       {
@@ -94,6 +94,31 @@ test("Krikbuzz Live API Contract", async (t) => {
     );
     assert.ok(status === 200 || status === 201, `Expected 200/201, got ${status}`);
     assert.ok(body !== null);
+
+    // Duplicate prediction for same over -> 409
+    const dup = await request(
+      "/api/matches/demo/predictions",
+      {
+        method: "POST",
+        body: JSON.stringify({ innings: 1, over: 99, bucket: "0-5" }),
+      },
+      freshFanToken
+    );
+    assert.equal(dup.status, 409);
+
+    // Over 0 is already started/completed once balls exist -> 400
+    const ballsRes = await request("/api/matches/demo/balls?since=0");
+    if (Array.isArray(ballsRes.body?.balls) && ballsRes.body.balls.length > 0) {
+      const locked = await request(
+        "/api/matches/demo/predictions",
+        {
+          method: "POST",
+          body: JSON.stringify({ innings: 1, over: 0, bucket: "0-5" }),
+        },
+        freshFanToken
+      );
+      assert.equal(locked.status, 400);
+    }
   });
 
   await t.test("GET /api/matches/demo/leaderboard returns leaderboard", async () => {
@@ -102,8 +127,8 @@ test("Krikbuzz Live API Contract", async (t) => {
     assert.ok(Array.isArray(body?.leaderboard) || Array.isArray(body));
   });
 
-  await t.test("POST /api/matches/demo/chat posts a clean message", async () => {
-    const { status } = await request(
+  await t.test("POST /api/matches/demo/chat posts clean message, blocks abuse (422), and rate limits (429)", async () => {
+    const clean = await request(
       "/api/matches/demo/chat",
       {
         method: "POST",
@@ -111,7 +136,35 @@ test("Krikbuzz Live API Contract", async (t) => {
       },
       freshFanToken
     );
-    assert.ok(status === 200 || status === 201, `Expected 200/201, got ${status}`);
+    assert.ok(clean.status === 200 || clean.status === 201, `Expected 200/201, got ${clean.status}`);
+
+    const abusive = await request(
+      "/api/matches/demo/chat",
+      {
+        method: "POST",
+        body: JSON.stringify({ text: "fuck this rigged match" }),
+      },
+      freshFanToken
+    );
+    assert.equal(abusive.status, 422);
+
+    // 4 more clean messages (total 5 in window) then 6th should return 429
+    let hitRateLimit = false;
+    for (let i = 0; i < 6; i++) {
+      const r = await request(
+        "/api/matches/demo/chat",
+        {
+          method: "POST",
+          body: JSON.stringify({ text: `Cheer ${i}!` }),
+        },
+        freshFanToken
+      );
+      if (r.status === 429) {
+        hitRateLimit = true;
+        break;
+      }
+    }
+    assert.equal(hitRateLimit, true, "Expected 429 rate limit after 5 messages in 10s");
   });
 
   await t.test("POST /api/matches/demo/ask returns grounded answer", async () => {
