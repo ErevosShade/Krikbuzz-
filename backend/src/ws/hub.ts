@@ -1,7 +1,11 @@
 import type { Server } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { pool } from '../db/index.js';
-import { subscribeMatchEvents } from '../services/redis.js';
+import {
+  cacheBallsBatchInRedis,
+  getCachedBallsSince,
+  subscribeMatchEvents,
+} from '../services/redis.js';
 
 interface ClientState {
   ws: WebSocket;
@@ -79,12 +83,19 @@ export function setupWebSocketHub(server: Server): WebSocketServer {
     });
 
     try {
-      const { rows } = await pool.query(
-        `SELECT * FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC`,
-        [matchId, since]
-      );
+      let balls = await getCachedBallsSince(matchId, since);
+      if (balls === null) {
+        const { rows } = await pool.query(
+          `SELECT * FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC`,
+          [matchId, since]
+        );
+        balls = rows;
+        if (since === 0 && rows.length > 0) {
+          void cacheBallsBatchInRedis(matchId, rows);
+        }
+      }
 
-      for (const ball of rows) {
+      for (const ball of balls) {
         if (ws.readyState !== WebSocket.OPEN) break;
         const seq = Number(ball.seq);
         if (seq > client.lastSentSeq) {

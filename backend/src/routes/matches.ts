@@ -4,6 +4,7 @@ import { requireAuth, requireAdmin } from '../middleware/auth.js';
 import { computeScoreboard } from '../services/scoreboard.js';
 import { simulateNextBall } from '../services/simulator.js';
 import { handleBallCreated } from '../services/ballHandler.js';
+import { cacheBallsBatchInRedis, getCachedBallsSince } from '../services/redis.js';
 
 export const matchesRouter = Router();
 
@@ -19,11 +20,21 @@ matchesRouter.get('/', async (_req, res) => {
 
 matchesRouter.get('/:id/balls', async (req, res) => {
   try {
+    const matchId = String(req.params.id);
     const since = Math.max(0, parseInt(String(req.query.since || '0'), 10) || 0);
+    const cached = await getCachedBallsSince(matchId, since);
+    if (cached !== null) {
+      res.json({ balls: cached.map((b) => ({ ...b, seq: Number(b.seq) })) });
+      return;
+    }
+
     const { rows } = await pool.query(
       `SELECT * FROM balls WHERE match_id = $1 AND seq > $2 ORDER BY seq ASC`,
-      [req.params.id, since]
+      [matchId, since]
     );
+    if (since === 0 && rows.length > 0) {
+      void cacheBallsBatchInRedis(matchId, rows);
+    }
     res.json({ balls: rows.map((b) => ({ ...b, seq: Number(b.seq) })) });
   } catch (err) {
     console.error('GET /api/matches/:id/balls error:', err);

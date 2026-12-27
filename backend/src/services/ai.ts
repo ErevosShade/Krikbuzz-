@@ -1,9 +1,11 @@
 import { GoogleGenAI } from '@google/genai';
 import { pool } from '../db/pool.js';
-import { publishMatchEvent } from './redis.js';
+import { publishMatchEvent, updateCachedBallCommentary } from './redis.js';
 import { computeScoreboard } from './scoreboard.js';
 
 const MODEL = 'gemini-2.5-flash';
+const MODERATION_CACHE_TTL_MS = 5 * 60 * 1000;
+const moderationCache = new Map<string, { allowed: boolean; reason?: string; expiresAt: number }>();
 
 function getClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -60,6 +62,7 @@ export async function generateBallCommentary(ball: BallInput): Promise<void> {
       const prompt = `Generate a punchy 1-line cricket commentary (max 25 words) using ONLY this ball data. Do not invent any player stats, weather, or context not present.\nData: ${JSON.stringify(ball)}`;
       const res = await client.models.generateContent({
         model: MODEL,
+        config: { thinkingConfig: { thinkingBudget: 0 } },
         contents: prompt,
       });
       const text = res.text?.trim();
@@ -74,6 +77,7 @@ export async function generateBallCommentary(ball: BallInput): Promise<void> {
       'UPDATE balls SET commentary = $1 WHERE match_id = $2 AND seq = $3',
       [commentary, ball.matchId, ball.seq]
     );
+    void updateCachedBallCommentary(ball.matchId, ball.seq, commentary);
     await publishMatchEvent(ball.matchId, {
       type: 'commentary_update',
       matchId: ball.matchId,
@@ -119,23 +123,39 @@ export async function moderateChatMessage(
   const localCheck = fallbackModerate(text);
   if (!localCheck.allowed) return localCheck;
 
+  const cacheKey = text.trim().toLowerCase();
+  const cached = moderationCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { allowed: cached.allowed, reason: cached.reason };
+  }
+
   const client = getClient();
   if (!client) return { allowed: true };
 
   try {
-    const res = await client.models.generateContent({
-      model: MODEL,
-      contents: `Classify whether this cricket live-chat message contains abuse, hate speech, harassment, or severe profanity. Reply with JSON only: {"allowed": boolean, "reason": string}.\nMessage: ${JSON.stringify(text)}`,
-    });
-    const raw = res.text?.trim() || '';
+    const res = await Promise.race([
+      client.models.generateContent({
+        model: MODEL,
+        config: { thinkingConfig: { thinkingBudget: 0 } },
+        contents: `Classify whether this cricket live-chat message contains abuse, hate speech, harassment, or severe profanity. Reply with JSON only: {"allowed": boolean, "reason": string}.\nMessage: ${JSON.stringify(text)}`,
+      }),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+    ]);
+    const raw = res?.text?.trim() || '';
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
       const parsed = JSON.parse(jsonMatch[0]);
       if (typeof parsed.allowed === 'boolean') {
-        return {
+        const verdict = {
           allowed: parsed.allowed,
           reason: typeof parsed.reason === 'string' ? parsed.reason : undefined,
         };
+        if (moderationCache.size >= 500) moderationCache.clear();
+        moderationCache.set(cacheKey, {
+          ...verdict,
+          expiresAt: Date.now() + MODERATION_CACHE_TTL_MS,
+        });
+        return verdict;
       }
     }
   } catch (err) {
@@ -181,7 +201,7 @@ export async function answerMatchQuestion(
         'You are a strict cricket match data assistant. Answer ONLY from the provided JSON match data. Never invent numbers, players, venues, weather, toss results, or events not present in the JSON. If the provided match data cannot answer the question, explicitly state that the match data does not have that information. Format your reply in clean, concise plain text without markdown asterisks (**), hashtags (#), or code blocks; put list items on separate lines starting with "- ".';
       const res = await client.models.generateContent({
         model: MODEL,
-        config: { systemInstruction },
+        config: { systemInstruction, thinkingConfig: { thinkingBudget: 0 } },
         contents: `Match Data:\n${JSON.stringify(groundedData)}\n\nQuestion: ${question}`,
       });
       const answer = res.text?.trim();

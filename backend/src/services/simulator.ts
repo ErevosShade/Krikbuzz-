@@ -1,5 +1,11 @@
 import { pool } from '../db/index.js';
-import { publishMatchEvent, tryAcquireLock } from './redis.js';
+import {
+  cacheBallInRedis,
+  clearMatchBallCache,
+  publishMatchEvent,
+  tryAcquireLock,
+} from './redis.js';
+import { invalidateScoreboardCache } from './scoreboard.js';
 
 const BATSMEN_TEAM_1 = ['R. Sharma', 'V. Kohli', 'S. Gill', 'S. Yadav', 'H. Pandya', 'R. Jadeja', 'K. Rahul', 'R. Ashwin', 'J. Bumrah', 'M. Siraj', 'A. Singh'];
 const BOWLERS_TEAM_2 = ['M. Starc', 'P. Cummins', 'J. Hazlewood', 'A. Zampa', 'G. Maxwell'];
@@ -111,6 +117,8 @@ export async function simulateNextBall(
     client.release();
   }
 
+  invalidateScoreboardCache(matchId);
+  await cacheBallInRedis(matchId, ball);
   await publishMatchEvent(matchId, { type: 'ball', ...ball });
 
   if (onBallCreated) {
@@ -136,6 +144,7 @@ export function startDemoSimulator(onBallCreated?: (ball: any) => void): NodeJS.
         await pool.query(`DELETE FROM predictions WHERE match_id = 'demo'`).catch(() => {});
         await pool.query(`DELETE FROM innings_summaries WHERE match_id = 'demo'`).catch(() => {});
         await pool.query(`UPDATE matches SET current_innings = 1 WHERE id = 'demo'`).catch(() => {});
+        await clearMatchBallCache('demo');
         await publishMatchEvent('demo', { type: 'match_reset', matchId: 'demo' });
         await simulateNextBall('demo', onBallCreated);
       }

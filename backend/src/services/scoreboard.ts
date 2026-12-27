@@ -1,4 +1,17 @@
 import { pool } from '../db/index.js';
+import { subscribeMatchEvents } from './redis.js';
+
+const scoreboardCache = new Map<string, { data: InningsScoreboard[]; expiresAt: number }>();
+
+export function invalidateScoreboardCache(matchId: string): void {
+  scoreboardCache.delete(matchId);
+}
+
+subscribeMatchEvents((matchId, event) => {
+  if (event?.type === 'ball' || event?.type === 'match_reset') {
+    scoreboardCache.delete(matchId);
+  }
+});
 
 export interface BatsmanStats {
   name: string;
@@ -33,6 +46,11 @@ export function formatOvers(legalBalls: number): string {
 }
 
 export async function computeScoreboard(matchId: string): Promise<InningsScoreboard[]> {
+  const cached = scoreboardCache.get(matchId);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
   const { rows: balls } = await pool.query(
     `SELECT innings, over_num, ball_num, is_legal, batsman, bowler, runs_off_bat, extras, extra_type, is_wicket
      FROM balls
@@ -120,7 +138,7 @@ export async function computeScoreboard(matchId: string): Promise<InningsScorebo
     }
   }
 
-  return Array.from(inningsMap.entries())
+  const result = Array.from(inningsMap.entries())
     .sort(([a], [b]) => a - b)
     .map(([innings, state]) => ({
       innings,
@@ -132,4 +150,7 @@ export async function computeScoreboard(matchId: string): Promise<InningsScorebo
       batsmen: Array.from(state.batsmen.values()),
       bowlers: Array.from(state.bowlers.values()),
     }));
+
+  scoreboardCache.set(matchId, { data: result, expiresAt: Date.now() + 2500 });
+  return result;
 }

@@ -100,3 +100,79 @@ export async function tryAcquireLock(key: string, ttlMs: number): Promise<boolea
 export function isRedisConnected(): boolean {
   return redisAvailable;
 }
+
+const BALLS_CACHE_PREFIX = 'krikbuzz:balls:';
+
+export async function cacheBallInRedis(matchId: string, ball: any): Promise<void> {
+  if (!redisAvailable || !pubClient) return;
+  try {
+    const seq = Number(ball.seq);
+    const key = `${BALLS_CACHE_PREFIX}${matchId}`;
+    await pubClient.zremrangebyscore(key, seq, seq);
+    await pubClient.zadd(key, seq, JSON.stringify({ ...ball, seq }));
+  } catch {
+    // Cache write is best-effort
+  }
+}
+
+export async function cacheBallsBatchInRedis(matchId: string, balls: any[]): Promise<void> {
+  if (!redisAvailable || !pubClient || balls.length === 0) return;
+  try {
+    const key = `${BALLS_CACHE_PREFIX}${matchId}`;
+    const pipeline = pubClient.pipeline();
+    for (const b of balls) {
+      const seq = Number(b.seq);
+      pipeline.zremrangebyscore(key, seq, seq);
+      pipeline.zadd(key, seq, JSON.stringify({ ...b, seq }));
+    }
+    await pipeline.exec();
+  } catch {
+    // Cache warm is best-effort
+  }
+}
+
+export async function getCachedBallsSince(matchId: string, since: number): Promise<any[] | null> {
+  if (!redisAvailable || !pubClient) return null;
+  try {
+    const key = `${BALLS_CACHE_PREFIX}${matchId}`;
+    const earliest = await pubClient.zrange(key, 0, 0);
+    if (earliest.length === 0) return null;
+
+    const firstBall = JSON.parse(earliest[0]);
+    if (Number(firstBall.seq) > since + 1) {
+      return null;
+    }
+
+    const raw = await pubClient.zrangebyscore(key, `(${since}`, '+inf');
+    return raw.map((item) => JSON.parse(item));
+  } catch {
+    return null;
+  }
+}
+
+export async function updateCachedBallCommentary(
+  matchId: string,
+  seq: number,
+  commentary: string
+): Promise<void> {
+  if (!redisAvailable || !pubClient) return;
+  try {
+    const key = `${BALLS_CACHE_PREFIX}${matchId}`;
+    const existing = await pubClient.zrangebyscore(key, seq, seq);
+    if (existing.length === 0) return;
+    const updated = { ...JSON.parse(existing[0]), commentary };
+    await pubClient.zremrangebyscore(key, seq, seq);
+    await pubClient.zadd(key, seq, JSON.stringify(updated));
+  } catch {
+    // Best-effort
+  }
+}
+
+export async function clearMatchBallCache(matchId: string): Promise<void> {
+  if (!redisAvailable || !pubClient) return;
+  try {
+    await pubClient.del(`${BALLS_CACHE_PREFIX}${matchId}`);
+  } catch {
+    // Best-effort
+  }
+}
