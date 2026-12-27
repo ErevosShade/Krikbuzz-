@@ -68,6 +68,10 @@ export default function App() {
 
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [simulating, setSimulating] = useState(false);
+  const [scorecardExpanded, setScorecardExpanded] = useState(false);
+  const [scoreBumpKey, setScoreBumpKey] = useState(0);
+  const [lastUpdatedSeq, setLastUpdatedSeq] = useState<number | null>(null);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   // Predict state
   const [lockedOverKey, setLockedOverKey] = useState<string | null>(null);
@@ -249,6 +253,10 @@ export default function App() {
     setBalls((prev) =>
       prev.map((b) => (b.seq === seq ? { ...b, commentary } : b))
     );
+    setLastUpdatedSeq(seq);
+    window.setTimeout(() => {
+      setLastUpdatedSeq((cur) => (cur === seq ? null : cur));
+    }, 700);
   }, []);
 
   const handleChat = useCallback((msg: ChatMessage) => {
@@ -482,12 +490,36 @@ export default function App() {
     recognition.start();
   };
 
+  useEffect(() => {
+    if (scorecard) {
+      setScoreBumpKey((k) => k + 1);
+    }
+  }, [scorecard?.runs, scorecard?.wickets, scorecard?.legalBalls]);
+
+  useEffect(() => {
+    if (activeTab === "chat") {
+      chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [chatMessages.length, activeTab]);
+
   const wsBadgeColor =
     wsStatus === "connected"
       ? "bg-emerald-500"
       : wsStatus === "connecting"
         ? "bg-amber-400 animate-pulse"
         : "bg-rose-500";
+
+  const latestBall = balls[0] ?? null;
+  const currentOverBalls = useMemo(() => {
+    if (!latestBall) return [];
+    return balls
+      .filter(
+        (b) =>
+          b.innings === latestBall.innings && b.over_num === latestBall.over_num
+      )
+      .slice()
+      .sort((a, b) => a.seq - b.seq);
+  }, [balls, latestBall]);
 
   return (
     <div className="min-h-screen bg-neutral-950 text-neutral-100 pb-20">
@@ -570,7 +602,7 @@ export default function App() {
         <section
           aria-live="polite"
           aria-label="Live Scoreboard"
-          className="rounded-2xl border border-neutral-800 bg-neutral-900/70 p-4 shadow-lg"
+          className="rounded-2xl border border-neutral-800/90 bg-gradient-to-b from-neutral-900/90 to-neutral-900/50 p-4 shadow-lg transition-colors duration-300"
         >
           {(isOffline || usingCached) && (
             <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-300">
@@ -579,64 +611,149 @@ export default function App() {
           )}
 
           {loading ? (
-            <div className="animate-pulse space-y-2">
-              <div className="h-4 w-32 rounded bg-neutral-800" />
-              <div className="h-8 w-44 rounded bg-neutral-800" />
+            <div className="animate-pulse space-y-2.5">
+              <div className="h-3.5 w-36 rounded bg-neutral-800" />
+              <div className="h-9 w-48 rounded bg-neutral-800" />
+              <div className="h-3 w-56 rounded bg-neutral-800" />
             </div>
           ) : scorecard ? (
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-xs font-medium uppercase tracking-wider text-neutral-400">
-                  {battingTeam} vs {bowlingTeam} · Inn{" "}
-                  {scorecard.innings}
-                </p>
-                <div className="mt-1 flex items-baseline gap-2">
-                  <span className="text-3xl font-bold tracking-tight text-white">
-                    {scorecard.runs}/{scorecard.wickets}
-                  </span>
-                  <span className="text-sm font-medium text-neutral-400">
-                    ({scorecard.overs} ov)
-                  </span>
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+                    {battingTeam} vs {bowlingTeam} · Innings {scorecard.innings}
+                  </p>
+                  <div className="mt-1 flex items-baseline gap-2.5 tabular-nums">
+                    <span
+                      key={scoreBumpKey}
+                      className="animate-score-bump inline-block text-3xl font-bold tracking-tight text-white"
+                    >
+                      {scorecard.runs}/{scorecard.wickets}
+                    </span>
+                    <span className="text-sm font-medium text-neutral-400">
+                      ({scorecard.overs} ov)
+                    </span>
+                    <span className="rounded-md bg-neutral-800/90 px-2 py-0.5 text-[11px] font-medium text-neutral-300">
+                      CRR {scorecard.runRate}
+                    </span>
+                  </div>
                 </div>
-                <p className="mt-1 text-xs text-neutral-400">
-                  CRR:{" "}
-                  <span className="font-semibold text-neutral-200">
-                    {scorecard.runRate}
-                  </span>
-                </p>
-                {(scorecard.batsmen?.length > 0 || scorecard.bowlers?.length > 0) && (
-                  <p className="mt-2 text-xs text-neutral-400">
-                    {scorecard.batsmen.filter((b) => !b.out).length > 0
-                      ? `Bat: ${scorecard.batsmen
-                          .filter((b) => !b.out)
-                          .slice(-2)
-                          .map((b) => `${b.name} ${b.runs}(${b.balls})`)
-                          .join(", ")}`
-                      : ""}
+
+                {user?.role === "admin" && (
+                  <button
+                    type="button"
+                    onClick={handleSimulateBall}
+                    disabled={simulating}
+                    aria-label="Simulate next ball"
+                    className="shrink-0 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-neutral-950 transition duration-150 hover:bg-emerald-400 active:scale-[0.97] disabled:opacity-50"
+                  >
+                    {simulating ? "Simulating..." : "+ Sim Ball"}
+                  </button>
+                )}
+              </div>
+
+              {(scorecard.batsmen?.length > 0 || scorecard.bowlers?.length > 0) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-800/80 pt-2.5 text-xs text-neutral-400 tabular-nums">
+                  <div className="min-w-0 truncate">
+                    {scorecard.batsmen.filter((b) => !b.out).length > 0 && (
+                      <span>
+                        Bat:{" "}
+                        <span className="font-medium text-neutral-200">
+                          {scorecard.batsmen
+                            .filter((b) => !b.out)
+                            .slice(-2)
+                            .map((b) => `${b.name} ${b.runs}(${b.balls})`)
+                            .join(", ")}
+                        </span>
+                      </span>
+                    )}
                     {(() => {
                       const latestBowlerName = balls[0]?.bowler;
                       const activeBowler =
                         (latestBowlerName &&
                           scorecard.bowlers.find((bw) => bw.name === latestBowlerName)) ||
                         scorecard.bowlers[scorecard.bowlers.length - 1];
-                      return activeBowler
-                        ? ` · Bowl: ${activeBowler.name} (${activeBowler.wickets}/${activeBowler.runs})`
-                        : "";
+                      return activeBowler ? (
+                        <span className="ml-2">
+                          · Bowl:{" "}
+                          <span className="font-medium text-neutral-200">
+                            {activeBowler.name} ({activeBowler.wickets}/{activeBowler.runs})
+                          </span>
+                        </span>
+                      ) : null;
                     })()}
-                  </p>
-                )}
-              </div>
+                  </div>
 
-              {user?.role === "admin" && (
-                <button
-                  type="button"
-                  onClick={handleSimulateBall}
-                  disabled={simulating}
-                  aria-label="Simulate next ball"
-                  className="shrink-0 rounded-xl bg-emerald-500 px-3 py-2 text-xs font-semibold text-neutral-950 hover:bg-emerald-400 disabled:opacity-50"
-                >
-                  {simulating ? "Simulating..." : "+ Sim Ball"}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setScorecardExpanded((v) => !v)}
+                    aria-expanded={scorecardExpanded}
+                    className="shrink-0 text-[11px] font-medium text-emerald-400 transition hover:text-emerald-300"
+                  >
+                    {scorecardExpanded ? "Hide table" : "Full scorecard"}
+                  </button>
+                </div>
+              )}
+
+              {scorecardExpanded && (
+                <div className="animate-tab-in space-y-3 border-t border-neutral-800/80 pt-3 text-xs tabular-nums">
+                  {scorecard.batsmen.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left">
+                        <thead>
+                          <tr className="text-[10px] uppercase tracking-wider text-neutral-500">
+                            <th scope="col" className="pb-1.5 font-medium">Batter</th>
+                            <th scope="col" className="pb-1.5 text-right font-medium">R</th>
+                            <th scope="col" className="pb-1.5 text-right font-medium">B</th>
+                            <th scope="col" className="pb-1.5 text-right font-medium">4s</th>
+                            <th scope="col" className="pb-1.5 text-right font-medium">6s</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-800/60">
+                          {scorecard.batsmen.map((b) => (
+                            <tr key={b.name}>
+                              <td className="py-1 font-medium text-neutral-200">
+                                {b.name}{" "}
+                                <span className="text-[10px] font-normal text-neutral-500">
+                                  {b.out ? "out" : "*"}
+                                </span>
+                              </td>
+                              <td className="py-1 text-right font-semibold text-white">{b.runs}</td>
+                              <td className="py-1 text-right text-neutral-400">{b.balls}</td>
+                              <td className="py-1 text-right text-neutral-400">{b.fours}</td>
+                              <td className="py-1 text-right text-neutral-400">{b.sixes}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {scorecard.bowlers.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left">
+                        <thead>
+                          <tr className="text-[10px] uppercase tracking-wider text-neutral-500">
+                            <th scope="col" className="pb-1.5 font-medium">Bowler</th>
+                            <th scope="col" className="pb-1.5 text-right font-medium">O</th>
+                            <th scope="col" className="pb-1.5 text-right font-medium">R</th>
+                            <th scope="col" className="pb-1.5 text-right font-medium">W</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-800/60">
+                          {scorecard.bowlers.map((bw) => (
+                            <tr key={bw.name}>
+                              <td className="py-1 font-medium text-neutral-200">{bw.name}</td>
+                              <td className="py-1 text-right text-neutral-400">{bw.overs}</td>
+                              <td className="py-1 text-right text-neutral-400">{bw.runs}</td>
+                              <td className="py-1 text-right font-semibold text-emerald-400">{bw.wickets}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           ) : (
@@ -647,7 +764,7 @@ export default function App() {
         {/* Mobile Tab Bar */}
         <nav
           aria-label="Match sections"
-          className="grid grid-cols-4 gap-1 rounded-xl border border-neutral-800 bg-neutral-900 p-1"
+          className="grid grid-cols-4 gap-1 rounded-xl border border-neutral-800 bg-neutral-900/90 p-1"
         >
           {(
             [
@@ -662,10 +779,10 @@ export default function App() {
               type="button"
               onClick={() => setActiveTab(id)}
               aria-current={activeTab === id ? "page" : undefined}
-              className={`rounded-lg py-2 text-xs font-semibold transition ${
+              className={`rounded-lg py-2 text-xs font-semibold transition-all duration-200 active:scale-[0.97] ${
                 activeTab === id
-                  ? "bg-emerald-500 text-neutral-950"
-                  : "text-neutral-400 hover:text-neutral-200"
+                  ? "bg-emerald-500 text-neutral-950 shadow-sm"
+                  : "text-neutral-400 hover:bg-neutral-800/60 hover:text-neutral-200"
               }`}
             >
               {label}
@@ -675,11 +792,48 @@ export default function App() {
 
         {/* Tab 1: Live Ball-by-Ball */}
         {activeTab === "live" && (
-          <section aria-label="Live ball by ball feed" className="space-y-3">
+          <section key="tab-live" aria-label="Live ball by ball feed" className="animate-tab-in space-y-3">
+            {currentOverBalls.length > 0 && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-neutral-800/80 bg-neutral-900/50 px-3.5 py-2.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-neutral-400">
+                  Over {currentOverBalls[0].over_num + 1}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+                  {currentOverBalls.map((b) => {
+                    const r = b.runs_off_bat ?? 0;
+                    const label = b.is_wicket
+                      ? "W"
+                      : b.extra_type
+                        ? `${r + (b.extras ?? 0)}${b.extra_type[0].toUpperCase()}`
+                        : r === 0
+                          ? "•"
+                          : String(r);
+                    const chipStyle = b.is_wicket
+                      ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                      : r === 6
+                        ? "bg-violet-500/20 text-violet-300 border-violet-500/40"
+                        : r === 4
+                          ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                          : b.extra_type
+                            ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                            : "bg-neutral-800 text-neutral-300 border-neutral-700";
+                    return (
+                      <span
+                        key={b.seq}
+                        className={`animate-ball-in inline-flex h-6 min-w-6 items-center justify-center rounded-md border px-1.5 text-[11px] font-bold ${chipStyle}`}
+                      >
+                        {label}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {summaries.map((s) => (
               <div
                 key={s.innings}
-                className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5"
+                className="animate-ball-in rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5"
               >
                 <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
                   AI Innings {s.innings} Summary
@@ -702,23 +856,34 @@ export default function App() {
             ) : (
               balls.map((ball) => {
                 const runs = ball.runs_off_bat ?? 0;
+                const isCommentaryFresh = lastUpdatedSeq === ball.seq;
                 const badgeClass = ball.is_wicket
                   ? "bg-rose-500/20 text-rose-400 border-rose-500/40"
                   : runs === 6
                     ? "bg-violet-500/20 text-violet-300 border-violet-500/40"
                     : runs === 4
                       ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
-                      : "bg-neutral-800 text-neutral-200 border-neutral-700";
+                      : ball.extra_type
+                        ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                        : "bg-neutral-800 text-neutral-200 border-neutral-700";
                 return (
                   <article
                     key={ball.seq}
-                    className="flex gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-3.5"
+                    className={`animate-ball-in flex gap-3 rounded-xl border p-3.5 transition-colors duration-300 ${
+                      isCommentaryFresh
+                        ? "border-emerald-500/40 bg-emerald-500/5"
+                        : "border-neutral-800/90 bg-neutral-900/60"
+                    }`}
                   >
-                    <div className="flex flex-col items-center gap-1">
+                    <div className="flex flex-col items-center gap-1 tabular-nums">
                       <span
-                        className={`flex h-9 w-9 items-center justify-center rounded-lg border text-xs font-bold ${badgeClass}`}
+                        className={`flex h-9 w-9 items-center justify-center rounded-lg border text-xs font-bold transition-transform duration-200 ${badgeClass}`}
                       >
-                        {ball.is_wicket ? "W" : ball.extra_type ? `${runs + (ball.extras ?? 0)}${ball.extra_type[0].toUpperCase()}` : runs}
+                        {ball.is_wicket
+                          ? "W"
+                          : ball.extra_type
+                            ? `${runs + (ball.extras ?? 0)}${ball.extra_type[0].toUpperCase()}`
+                            : runs}
                       </span>
                       <span className="text-[11px] font-medium text-neutral-500">
                         {ball.over_num}.{ball.ball_num}
@@ -728,7 +893,7 @@ export default function App() {
                       <p className="text-xs font-semibold text-neutral-300">
                         {ball.bowler} to {ball.batsman}
                       </p>
-                      <p className="mt-1 text-sm text-neutral-200">
+                      <p className="mt-1 text-sm leading-relaxed text-neutral-200 transition-opacity duration-300">
                         {ball.commentary ??
                           (ball.is_wicket
                             ? "WICKET! Big breakthrough!"
@@ -744,7 +909,7 @@ export default function App() {
 
         {/* Tab 2: Predict */}
         {activeTab === "predict" && (
-          <section aria-label="Over predictions and leaderboard" className="space-y-4">
+          <section key="tab-predict" aria-label="Over predictions and leaderboard" className="animate-tab-in space-y-4">
             <div className="rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4">
               <h2 className="text-sm font-semibold text-white">
                 {noOversLeft
@@ -764,10 +929,10 @@ export default function App() {
                     type="button"
                     disabled={isOverLocked}
                     onClick={() => handlePredict(bucket)}
-                    className={`rounded-xl border py-3 text-sm font-bold transition ${
+                    className={`rounded-xl border py-3 text-sm font-bold transition-all duration-150 active:scale-[0.97] ${
                       selectedBucket === bucket && isOverLocked
                         ? "border-emerald-500 bg-emerald-500/20 text-emerald-300"
-                        : "border-neutral-700 bg-neutral-800 text-neutral-200 hover:border-emerald-500/50 disabled:opacity-50"
+                        : "border-neutral-700 bg-neutral-800 text-neutral-200 hover:border-emerald-500/50 hover:bg-neutral-800/80 disabled:opacity-50"
                     }`}
                   >
                     {bucket}
@@ -776,12 +941,12 @@ export default function App() {
               </div>
 
               {predictStatus && isOverLocked && (
-                <p className="mt-2 text-xs font-medium text-emerald-400">
+                <p className="animate-ball-in mt-2.5 text-xs font-medium text-emerald-400">
                   {predictStatus}
                 </p>
               )}
               {predictError && (
-                <p className="mt-2 text-xs font-medium text-rose-400">
+                <p role="alert" className="animate-ball-in mt-2.5 text-xs font-medium text-rose-400">
                   {predictError}
                 </p>
               )}
@@ -794,11 +959,11 @@ export default function App() {
                   No predictions scored yet.
                 </p>
               ) : (
-                <ul className="mt-3 divide-y divide-neutral-800">
+                <ul className="mt-3 divide-y divide-neutral-800/80 tabular-nums">
                   {leaderboard.map((entry, idx) => (
                     <li
                       key={entry.userId}
-                      className="flex items-center justify-between py-2 text-sm"
+                      className="flex items-center justify-between py-2.5 text-sm transition-colors duration-200"
                     >
                       <span className="text-neutral-200">
                         <span className="mr-2 text-xs text-neutral-500">
@@ -819,24 +984,24 @@ export default function App() {
 
         {/* Tab 3: Chat */}
         {activeTab === "chat" && (
-          <section aria-label="Fan chat" className="space-y-3">
+          <section key="tab-chat" aria-label="Fan chat" className="animate-tab-in space-y-3">
             {chatError && (
               <div
                 role="alert"
-                className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300"
+                className="animate-ball-in rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300"
               >
                 {chatError}
               </div>
             )}
 
-            <div className="max-h-80 space-y-2 overflow-y-auto rounded-2xl border border-neutral-800 bg-neutral-900/60 p-3">
+            <div className="max-h-80 space-y-2 overflow-y-auto rounded-2xl border border-neutral-800 bg-neutral-900/60 p-3.5">
               {chatMessages.length === 0 ? (
                 <p className="py-6 text-center text-xs text-neutral-400">
                   No messages yet. Start the banter!
                 </p>
               ) : (
                 chatMessages.map((msg) => (
-                  <div key={msg.id} className="text-sm">
+                  <div key={msg.id} className="animate-ball-in text-sm leading-relaxed">
                     <span className="font-semibold text-emerald-400">
                       {msg.userName}:{" "}
                     </span>
@@ -844,6 +1009,7 @@ export default function App() {
                   </div>
                 ))
               )}
+              <div ref={chatEndRef} />
             </div>
 
             <form onSubmit={handleSendChat} className="flex gap-2">
@@ -853,14 +1019,14 @@ export default function App() {
                 onChange={(e) => setChatInput(e.target.value)}
                 placeholder="Say something..."
                 aria-label="Chat message"
-                className="flex-1 rounded-xl border border-neutral-800 bg-neutral-900 px-3.5 py-2.5 text-sm text-neutral-100 placeholder:text-neutral-500 focus:border-emerald-500 focus:outline-none"
+                className="flex-1 rounded-xl border border-neutral-800 bg-neutral-900 px-3.5 py-2.5 text-sm text-neutral-100 placeholder:text-neutral-500 transition-colors focus:border-emerald-500 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={chatSending || !chatInput.trim()}
-                className="rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-neutral-950 hover:bg-emerald-400 disabled:opacity-50"
+                className="rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-neutral-950 transition duration-150 hover:bg-emerald-400 active:scale-[0.97] disabled:opacity-50"
               >
-                Send
+                {chatSending ? "..." : "Send"}
               </button>
             </form>
           </section>
@@ -868,7 +1034,7 @@ export default function App() {
 
         {/* Tab 4: Ask AI */}
         {activeTab === "ask" && (
-          <section aria-label="Ask the match AI" className="space-y-3">
+          <section key="tab-ask" aria-label="Ask the match AI" className="animate-tab-in space-y-3">
             <form onSubmit={handleAsk} className="flex gap-2">
               <input
                 type="text"
@@ -876,16 +1042,16 @@ export default function App() {
                 onChange={(e) => setAskInput(e.target.value)}
                 placeholder="Ask anything about this match..."
                 aria-label="Ask the match question"
-                className="flex-1 rounded-xl border border-neutral-800 bg-neutral-900 px-3.5 py-2.5 text-sm text-neutral-100 placeholder:text-neutral-500 focus:border-emerald-500 focus:outline-none"
+                className="flex-1 rounded-xl border border-neutral-800 bg-neutral-900 px-3.5 py-2.5 text-sm text-neutral-100 placeholder:text-neutral-500 transition-colors focus:border-emerald-500 focus:outline-none"
               />
               {speechSupported && (
                 <button
                   type="button"
                   onClick={handleVoiceInput}
                   aria-label="Voice input"
-                  className={`rounded-xl border px-3 py-2.5 text-xs font-semibold ${
+                  className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition duration-150 active:scale-[0.97] ${
                     listening
-                      ? "border-rose-500 bg-rose-500/20 text-rose-300"
+                      ? "border-rose-500 bg-rose-500/20 text-rose-300 animate-pulse"
                       : "border-neutral-800 bg-neutral-900 text-neutral-300 hover:bg-neutral-800"
                   }`}
                 >
@@ -895,23 +1061,49 @@ export default function App() {
               <button
                 type="submit"
                 disabled={askLoading || !askInput.trim()}
-                className="rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-neutral-950 hover:bg-emerald-400 disabled:opacity-50"
+                className="rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-neutral-950 transition duration-150 hover:bg-emerald-400 active:scale-[0.97] disabled:opacity-50"
               >
-                {askLoading ? "..." : "Ask"}
+                {askLoading ? "Thinking..." : "Ask"}
               </button>
             </form>
+
+            {!askAnswer && !askLoading && (
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  "Who is the top scorer?",
+                  "Who took the most wickets?",
+                  "What is the current run rate?",
+                ].map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => setAskInput(q)}
+                    className="rounded-full border border-neutral-800 bg-neutral-900/70 px-3 py-1 text-xs text-neutral-300 transition hover:border-emerald-500/40 hover:text-emerald-300 active:scale-[0.97]"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {askError && (
               <div
                 role="alert"
-                className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300"
+                className="animate-ball-in rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-300"
               >
                 {askError}
               </div>
             )}
 
-            {askAnswer && (
-              <div className="rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4 text-sm text-neutral-200">
+            {askLoading && (
+              <div className="animate-pulse space-y-2 rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4">
+                <div className="h-3.5 w-3/4 rounded bg-neutral-800" />
+                <div className="h-3.5 w-1/2 rounded bg-neutral-800" />
+              </div>
+            )}
+
+            {askAnswer && !askLoading && (
+              <div className="animate-ball-in rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4 text-sm leading-relaxed text-neutral-200">
                 {askAnswer}
               </div>
             )}
