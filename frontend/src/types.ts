@@ -12,72 +12,89 @@ export interface Match {
   team_b: string;
   status: "live" | "upcoming" | "completed";
   current_innings: number;
-  target_runs?: number | null;
+  total_overs?: number;
   created_at?: string;
 }
 
 export interface Ball {
-  id?: string;
+  id?: string | number;
   match_id: string;
   seq: number;
   innings: number;
-  over: number;
-  ball_in_over: number;
-  runs: number;
+  over_num: number;
+  ball_num: number;
+  is_legal?: boolean;
+  batsman: string;
+  bowler: string;
+  runs_off_bat: number;
   extras?: number;
+  extra_type?: string | null;
   is_wicket: boolean;
   wicket_type?: string | null;
-  batter: string;
-  bowler: string;
+  dismissed_player?: string | null;
   commentary?: string | null;
   created_at?: string;
 }
 
-export interface InningsScoreboard {
-  match_id: string;
-  innings: number;
-  batting_team: string;
-  bowling_team: string;
+export interface BatsmanStats {
+  name: string;
+  runs: number;
+  balls: number;
+  fours: number;
+  sixes: number;
+  out: boolean;
+}
+
+export interface BowlerStats {
+  name: string;
+  overs: string;
+  legalBalls: number;
   runs: number;
   wickets: number;
+}
+
+export interface InningsScoreboard {
+  innings: number;
+  runs: number;
+  wickets: number;
+  legalBalls: number;
   overs: string;
-  run_rate: string;
-  current_batters?: string[];
-  current_bowler?: string | null;
-  target_runs?: number | null;
+  runRate: string;
+  batsmen: BatsmanStats[];
+  bowlers: BowlerStats[];
 }
 
 export type PredictionBucket = "0-5" | "6-10" | "11+";
 
 export interface Prediction {
-  id?: string;
+  id?: string | number;
   match_id: string;
   user_id?: string;
   innings: number;
-  over: number;
+  over_num: number;
   bucket: PredictionBucket;
-  is_correct?: boolean | null;
   points?: number;
 }
 
 export interface LeaderboardEntry {
-  user_id: string;
+  userId: string;
   name: string;
   points: number;
-  correct_predictions?: number;
+  predictionsCount?: number;
 }
 
 export interface ChatMessage {
-  id: string;
-  match_id: string;
-  user_id: string;
-  user_name: string;
+  id: string | number;
+  matchId: string;
+  userId: string;
+  userName: string;
   text: string;
-  created_at: string;
+  createdAt: string;
 }
 
 export interface InningsSummary {
-  match_id: string;
+  match_id?: string;
+  matchId?: string;
   innings: number;
   summary: string;
   highlights?: string[];

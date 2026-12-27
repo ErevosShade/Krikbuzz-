@@ -165,12 +165,16 @@ export default function App() {
     ])
       .then(([scRes, ballsRes, lbRes, chatRes]) => {
         if (cancelled) return;
-        setScorecard(scRes.scorecard);
-        setBalls(ballsRes.balls);
+        const activeSc = scRes.scoreboard[scRes.scoreboard.length - 1] ?? null;
+        setScorecard(activeSc);
+        setBalls(ballsRes.balls.slice().sort((a, b) => b.seq - a.seq));
+        setSummaries(scRes.summaries ?? []);
         setLeaderboard(lbRes.leaderboard);
         setChatMessages(chatRes.messages);
         setUsingCached(false);
-        localStorage.setItem(CACHE_SCORECARD_KEY, JSON.stringify(scRes.scorecard));
+        if (activeSc) {
+          localStorage.setItem(CACHE_SCORECARD_KEY, JSON.stringify(activeSc));
+        }
         localStorage.setItem(CACHE_BALLS_KEY, JSON.stringify(ballsRes.balls.slice(-50)));
       })
       .catch(() => {
@@ -191,6 +195,44 @@ export default function App() {
     };
   }, [selectedMatchId]);
 
+  const scorecardTimerRef = useRef<number | null>(null);
+  const authDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  useEffect(() => {
+    const dialog = authDialogRef.current;
+    if (!dialog) return;
+    if (authModalOpen && !dialog.open) {
+      dialog.showModal();
+    } else if (!authModalOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [authModalOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (scorecardTimerRef.current !== null) {
+        window.clearTimeout(scorecardTimerRef.current);
+      }
+    };
+  }, []);
+
+  const refreshScorecard = useCallback((matchId: string) => {
+    if (scorecardTimerRef.current !== null) {
+      window.clearTimeout(scorecardTimerRef.current);
+    }
+    scorecardTimerRef.current = window.setTimeout(() => {
+      getScorecard(matchId)
+        .then((res) => {
+          const activeSc = res.scoreboard[res.scoreboard.length - 1] ?? null;
+          setScorecard(activeSc);
+          if (activeSc) {
+            localStorage.setItem(CACHE_SCORECARD_KEY, JSON.stringify(activeSc));
+          }
+        })
+        .catch(() => {});
+    }, 150);
+  }, []);
+
   const handleBall = useCallback((ball: Ball) => {
     setBalls((prev) => {
       if (prev.some((b) => b.seq === ball.seq)) return prev;
@@ -199,14 +241,9 @@ export default function App() {
       return next;
     });
     if (selectedMatchId) {
-      getScorecard(selectedMatchId)
-        .then((res) => {
-          setScorecard(res.scorecard);
-          localStorage.setItem(CACHE_SCORECARD_KEY, JSON.stringify(res.scorecard));
-        })
-        .catch(() => {});
+      refreshScorecard(selectedMatchId);
     }
-  }, [selectedMatchId]);
+  }, [selectedMatchId, refreshScorecard]);
 
   const handleCommentaryUpdate = useCallback((seq: number, commentary: string) => {
     setBalls((prev) =>
@@ -228,6 +265,28 @@ export default function App() {
     ]);
   }, []);
 
+  const handleLeaderboardUpdate = useCallback(() => {
+    if (!selectedMatchId) return;
+    getLeaderboard(selectedMatchId)
+      .then((res) => setLeaderboard(res.leaderboard))
+      .catch(() => {});
+  }, [selectedMatchId]);
+
+  const handleMatchReset = useCallback(() => {
+    setBalls([]);
+    setSummaries([]);
+    setLeaderboard([]);
+    setScorecard(null);
+    setLockedOverKey(null);
+    setSelectedBucket(null);
+    setPredictStatus(null);
+    localStorage.removeItem(CACHE_BALLS_KEY);
+    localStorage.removeItem(CACHE_SCORECARD_KEY);
+    if (selectedMatchId) {
+      refreshScorecard(selectedMatchId);
+    }
+  }, [selectedMatchId, refreshScorecard]);
+
   const { status: wsStatus } = useMatchSocket({
     matchId: selectedMatchId,
     lastSeq,
@@ -236,6 +295,8 @@ export default function App() {
     onCommentaryUpdate: handleCommentaryUpdate,
     onChat: handleChat,
     onInningsSummary: handleInningsSummary,
+    onLeaderboardUpdate: handleLeaderboardUpdate,
+    onMatchReset: handleMatchReset,
   });
 
   const toggleNotifications = async () => {
@@ -294,14 +355,29 @@ export default function App() {
   };
 
   const currentInnings = scorecard?.innings ?? selectedMatch?.current_innings ?? 1;
-  const currentOverNum = scorecard
-    ? Math.floor(parseFloat(scorecard.overs || "0")) + 1
-    : 1;
-  const overKey = `${currentInnings}-${currentOverNum}`;
-  const isOverLocked = lockedOverKey === overKey;
+  const totalOvers = selectedMatch?.total_overs ?? 20;
+  const currentInningsBalls = useMemo(
+    () => balls.filter((b) => b.innings === currentInnings),
+    [balls, currentInnings]
+  );
+  const nextOverNum = useMemo(() => {
+    if (currentInningsBalls.length === 0) return 0;
+    return Math.max(...currentInningsBalls.map((b) => b.over_num)) + 1;
+  }, [currentInningsBalls]);
+  const noOversLeft = nextOverNum >= totalOvers;
+  const overKey = `${currentInnings}-${nextOverNum}`;
+  const isOverLocked = lockedOverKey === overKey || noOversLeft;
+  const battingTeam =
+    currentInnings === 1
+      ? (selectedMatch?.team_a ?? "Team A")
+      : (selectedMatch?.team_b ?? "Team B");
+  const bowlingTeam =
+    currentInnings === 1
+      ? (selectedMatch?.team_b ?? "Team B")
+      : (selectedMatch?.team_a ?? "Team A");
 
   const handlePredict = async (bucket: PredictionBucket) => {
-    if (!selectedMatchId) return;
+    if (!selectedMatchId || noOversLeft) return;
     if (!getStoredToken()) {
       setAuthModalOpen(true);
       return;
@@ -309,10 +385,12 @@ export default function App() {
     setPredictError(null);
     setPredictStatus(null);
     try {
-      await submitPrediction(selectedMatchId, currentInnings, currentOverNum, bucket);
+      await submitPrediction(selectedMatchId, currentInnings, nextOverNum, bucket);
       setSelectedBucket(bucket);
       setLockedOverKey(overKey);
-      setPredictStatus(`Locked in "${bucket}" for Over ${currentOverNum}`);
+      setPredictStatus(
+        `Locked in "${bucket}" for Over ${nextOverNum + 1} (${nextOverNum}.1–${nextOverNum}.6)`
+      );
       const lb = await getLeaderboard(selectedMatchId);
       setLeaderboard(lb.leaderboard);
     } catch (err) {
@@ -509,7 +587,7 @@ export default function App() {
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="text-xs font-medium uppercase tracking-wider text-neutral-400">
-                  {scorecard.batting_team} vs {scorecard.bowling_team} · Inn{" "}
+                  {battingTeam} vs {bowlingTeam} · Inn{" "}
                   {scorecard.innings}
                 </p>
                 <div className="mt-1 flex items-baseline gap-2">
@@ -523,25 +601,28 @@ export default function App() {
                 <p className="mt-1 text-xs text-neutral-400">
                   CRR:{" "}
                   <span className="font-semibold text-neutral-200">
-                    {scorecard.run_rate}
+                    {scorecard.runRate}
                   </span>
-                  {scorecard.target_runs ? (
-                    <span className="ml-3">
-                      Target:{" "}
-                      <span className="font-semibold text-emerald-400">
-                        {scorecard.target_runs}
-                      </span>
-                    </span>
-                  ) : null}
                 </p>
-                {(scorecard.current_batters?.length || scorecard.current_bowler) && (
+                {(scorecard.batsmen?.length > 0 || scorecard.bowlers?.length > 0) && (
                   <p className="mt-2 text-xs text-neutral-400">
-                    {scorecard.current_batters?.length
-                      ? `Bat: ${scorecard.current_batters.join(", ")}`
+                    {scorecard.batsmen.filter((b) => !b.out).length > 0
+                      ? `Bat: ${scorecard.batsmen
+                          .filter((b) => !b.out)
+                          .slice(-2)
+                          .map((b) => `${b.name} ${b.runs}(${b.balls})`)
+                          .join(", ")}`
                       : ""}
-                    {scorecard.current_bowler
-                      ? ` · Bowl: ${scorecard.current_bowler}`
-                      : ""}
+                    {(() => {
+                      const latestBowlerName = balls[0]?.bowler;
+                      const activeBowler =
+                        (latestBowlerName &&
+                          scorecard.bowlers.find((bw) => bw.name === latestBowlerName)) ||
+                        scorecard.bowlers[scorecard.bowlers.length - 1];
+                      return activeBowler
+                        ? ` · Bowl: ${activeBowler.name} (${activeBowler.wickets}/${activeBowler.runs})`
+                        : "";
+                    })()}
                   </p>
                 )}
               </div>
@@ -604,6 +685,13 @@ export default function App() {
                   AI Innings {s.innings} Summary
                 </p>
                 <p className="mt-1 text-sm text-neutral-200">{s.summary}</p>
+                {s.highlights && s.highlights.length > 0 && (
+                  <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-neutral-300">
+                    {s.highlights.map((h, i) => (
+                      <li key={i}>{h}</li>
+                    ))}
+                  </ul>
+                )}
               </div>
             ))}
 
@@ -613,11 +701,12 @@ export default function App() {
               </div>
             ) : (
               balls.map((ball) => {
+                const runs = ball.runs_off_bat ?? 0;
                 const badgeClass = ball.is_wicket
                   ? "bg-rose-500/20 text-rose-400 border-rose-500/40"
-                  : ball.runs === 6
+                  : runs === 6
                     ? "bg-violet-500/20 text-violet-300 border-violet-500/40"
-                    : ball.runs === 4
+                    : runs === 4
                       ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
                       : "bg-neutral-800 text-neutral-200 border-neutral-700";
                 return (
@@ -629,21 +718,21 @@ export default function App() {
                       <span
                         className={`flex h-9 w-9 items-center justify-center rounded-lg border text-xs font-bold ${badgeClass}`}
                       >
-                        {ball.is_wicket ? "W" : ball.runs}
+                        {ball.is_wicket ? "W" : ball.extra_type ? `${runs + (ball.extras ?? 0)}${ball.extra_type[0].toUpperCase()}` : runs}
                       </span>
                       <span className="text-[11px] font-medium text-neutral-500">
-                        {ball.over}.{ball.ball_in_over}
+                        {ball.over_num}.{ball.ball_num}
                       </span>
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-semibold text-neutral-300">
-                        {ball.bowler} to {ball.batter}
+                        {ball.bowler} to {ball.batsman}
                       </p>
                       <p className="mt-1 text-sm text-neutral-200">
                         {ball.commentary ??
                           (ball.is_wicket
                             ? "WICKET! Big breakthrough!"
-                            : `${ball.runs} run${ball.runs === 1 ? "" : "s"} scored.`)}
+                            : `${runs} run${runs === 1 ? "" : "s"} scored.`)}
                       </p>
                     </div>
                   </article>
@@ -658,10 +747,14 @@ export default function App() {
           <section aria-label="Over predictions and leaderboard" className="space-y-4">
             <div className="rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4">
               <h2 className="text-sm font-semibold text-white">
-                Predict Over {currentOverNum} Runs (Inn {currentInnings})
+                {noOversLeft
+                  ? `Innings ${currentInnings} Final Over In Progress`
+                  : `Predict Over ${nextOverNum + 1} (${nextOverNum}.1–${nextOverNum}.6) · Inn ${currentInnings}`}
               </h2>
               <p className="mt-1 text-xs text-neutral-400">
-                Pick the total runs scored in this over.
+                {noOversLeft
+                  ? "All overs in this innings have started."
+                  : "Pick the total runs scored in the upcoming over (10 pts exact, 3 pts adjacent)."}
               </p>
 
               <div className="mt-3 grid grid-cols-3 gap-2">
@@ -682,7 +775,7 @@ export default function App() {
                 ))}
               </div>
 
-              {predictStatus && (
+              {predictStatus && isOverLocked && (
                 <p className="mt-2 text-xs font-medium text-emerald-400">
                   {predictStatus}
                 </p>
@@ -704,7 +797,7 @@ export default function App() {
                 <ul className="mt-3 divide-y divide-neutral-800">
                   {leaderboard.map((entry, idx) => (
                     <li
-                      key={entry.user_id}
+                      key={entry.userId}
                       className="flex items-center justify-between py-2 text-sm"
                     >
                       <span className="text-neutral-200">
@@ -745,7 +838,7 @@ export default function App() {
                 chatMessages.map((msg) => (
                   <div key={msg.id} className="text-sm">
                     <span className="font-semibold text-emerald-400">
-                      {msg.user_name}:{" "}
+                      {msg.userName}:{" "}
                     </span>
                     <span className="text-neutral-200">{msg.text}</span>
                   </div>
@@ -826,116 +919,135 @@ export default function App() {
         )}
       </main>
 
-      {/* Auth Modal */}
-      {authModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Sign in or Sign up"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
-        >
-          <div className="w-full max-w-sm rounded-2xl border border-neutral-800 bg-neutral-900 p-5 shadow-2xl">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-white">
-                {authMode === "login" ? "Sign In" : "Create Account"}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setAuthModalOpen(false)}
-                aria-label="Close modal"
-                className="text-sm text-neutral-400 hover:text-white"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="mt-3 flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode("login");
-                  setAuthEmail("fan@krikbuzz.live");
-                  setAuthPassword("fan123");
-                }}
-                className="flex-1 rounded-lg border border-neutral-700 bg-neutral-800 py-1.5 text-xs font-medium text-neutral-200 hover:border-emerald-500/50"
-              >
-                Demo Fan
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode("login");
-                  setAuthEmail("admin@krikbuzz.live");
-                  setAuthPassword("admin123");
-                }}
-                className="flex-1 rounded-lg border border-neutral-700 bg-neutral-800 py-1.5 text-xs font-medium text-neutral-200 hover:border-emerald-500/50"
-              >
-                Demo Admin
-              </button>
-            </div>
-
-            <form onSubmit={handleAuthSubmit} className="mt-4 space-y-3">
-              {authMode === "signup" && (
-                <input
-                  type="text"
-                  required
-                  value={authName}
-                  onChange={(e) => setAuthName(e.target.value)}
-                  placeholder="Name"
-                  aria-label="Name"
-                  className="w-full rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
-                />
-              )}
-              <input
-                type="email"
-                required
-                value={authEmail}
-                onChange={(e) => setAuthEmail(e.target.value)}
-                placeholder="Email"
-                aria-label="Email"
-                className="w-full rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
-              />
-              <input
-                type="password"
-                required
-                value={authPassword}
-                onChange={(e) => setAuthPassword(e.target.value)}
-                placeholder="Password"
-                aria-label="Password"
-                className="w-full rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
-              />
-
-              {authError && (
-                <p className="text-xs text-rose-400">{authError}</p>
-              )}
-
-              <button
-                type="submit"
-                disabled={authLoading}
-                className="w-full rounded-xl bg-emerald-500 py-2.5 text-sm font-semibold text-neutral-950 hover:bg-emerald-400 disabled:opacity-50"
-              >
-                {authLoading
-                  ? "Please wait..."
-                  : authMode === "login"
-                    ? "Sign In"
-                    : "Sign Up"}
-              </button>
-            </form>
-
-            <button
-              type="button"
-              onClick={() =>
-                setAuthMode((m) => (m === "login" ? "signup" : "login"))
-              }
-              className="mt-3 w-full text-center text-xs text-neutral-400 hover:text-emerald-400"
-            >
-              {authMode === "login"
-                ? "Need an account? Sign up"
-                : "Already have an account? Sign in"}
-            </button>
-          </div>
+      {/* Auth Modal (Native <dialog> for focus management, inert page, and Esc dismissal) */}
+      <dialog
+        ref={authDialogRef}
+        aria-labelledby="auth-modal-title"
+        onClose={() => setAuthModalOpen(false)}
+        onClick={(e) => {
+          if (e.target === authDialogRef.current) {
+            setAuthModalOpen(false);
+          }
+        }}
+        className="m-auto w-full max-w-sm rounded-2xl border border-neutral-800 bg-neutral-900 p-5 text-neutral-100 shadow-2xl"
+      >
+        <div className="flex items-center justify-between">
+          <h2 id="auth-modal-title" className="text-base font-bold text-white">
+            {authMode === "login" ? "Sign In" : "Create Account"}
+          </h2>
+          <button
+            type="button"
+            onClick={() => setAuthModalOpen(false)}
+            aria-label="Close modal"
+            className="min-h-8 min-w-8 rounded-lg text-sm text-neutral-400 hover:bg-neutral-800 hover:text-white"
+          >
+            ✕
+          </button>
         </div>
-      )}
+
+        <div className="mt-3 flex gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode("login");
+              setAuthEmail("fan@krikbuzz.live");
+              setAuthPassword("fan123");
+            }}
+            className="flex-1 rounded-lg border border-neutral-700 bg-neutral-800 py-1.5 text-xs font-medium text-neutral-200 hover:border-emerald-500/50"
+          >
+            Demo Fan
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAuthMode("login");
+              setAuthEmail("admin@krikbuzz.live");
+              setAuthPassword("admin123");
+            }}
+            className="flex-1 rounded-lg border border-neutral-700 bg-neutral-800 py-1.5 text-xs font-medium text-neutral-200 hover:border-emerald-500/50"
+          >
+            Demo Admin
+          </button>
+        </div>
+
+        <form onSubmit={handleAuthSubmit} className="mt-4 space-y-3">
+          {authMode === "signup" && (
+            <div>
+              <label htmlFor="auth-name" className="mb-1 block text-xs font-medium text-neutral-400">
+                Name
+              </label>
+              <input
+                id="auth-name"
+                type="text"
+                required
+                autoComplete="name"
+                value={authName}
+                onChange={(e) => setAuthName(e.target.value)}
+                placeholder="Your name"
+                className="w-full rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+          )}
+          <div>
+            <label htmlFor="auth-email" className="mb-1 block text-xs font-medium text-neutral-400">
+              Email
+            </label>
+            <input
+              id="auth-email"
+              type="email"
+              required
+              autoComplete="email"
+              value={authEmail}
+              onChange={(e) => setAuthEmail(e.target.value)}
+              placeholder="fan@krikbuzz.live"
+              className="w-full rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label htmlFor="auth-password" className="mb-1 block text-xs font-medium text-neutral-400">
+              Password
+            </label>
+            <input
+              id="auth-password"
+              type="password"
+              required
+              autoComplete={authMode === "login" ? "current-password" : "new-password"}
+              value={authPassword}
+              onChange={(e) => setAuthPassword(e.target.value)}
+              placeholder="••••••••"
+              className="w-full rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-white focus:border-emerald-500 focus:outline-none"
+            />
+          </div>
+
+          {authError && (
+            <p role="alert" className="text-xs text-rose-400">{authError}</p>
+          )}
+
+          <button
+            type="submit"
+            disabled={authLoading}
+            className="w-full rounded-xl bg-emerald-500 py-2.5 text-sm font-semibold text-neutral-950 hover:bg-emerald-400 disabled:opacity-50"
+          >
+            {authLoading
+              ? "Please wait..."
+              : authMode === "login"
+                ? "Sign In"
+                : "Sign Up"}
+          </button>
+        </form>
+
+        <button
+          type="button"
+          onClick={() =>
+            setAuthMode((m) => (m === "login" ? "signup" : "login"))
+          }
+          className="mt-3 w-full text-center text-xs text-neutral-400 hover:text-emerald-400"
+        >
+          {authMode === "login"
+            ? "Need an account? Sign up"
+            : "Already have an account? Sign in"}
+        </button>
+      </dialog>
     </div>
   );
 }

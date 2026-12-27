@@ -2,6 +2,7 @@ import type {
   Ball,
   ChatMessage,
   InningsScoreboard,
+  InningsSummary,
   LeaderboardEntry,
   Match,
   Prediction,
@@ -9,7 +10,22 @@ import type {
   User,
 } from "./types";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:3001";
+function resolveApiBase(): string {
+  if (import.meta.env.VITE_API_URL) {
+    return import.meta.env.VITE_API_URL;
+  }
+  if (
+    import.meta.env.PROD &&
+    typeof window !== "undefined" &&
+    window.location.port !== "5173" &&
+    window.location.port !== "4173"
+  ) {
+    return window.location.origin;
+  }
+  return "http://localhost:3001";
+}
+
+const API_BASE = resolveApiBase();
 const TOKEN_KEY = "krikbuzz_token";
 
 export class ApiError extends Error {
@@ -84,9 +100,11 @@ export async function getMatches(): Promise<{ matches: Match[] }> {
   return request("/api/matches");
 }
 
-export async function getScorecard(
-  matchId: string
-): Promise<{ scorecard: InningsScoreboard }> {
+export async function getScorecard(matchId: string): Promise<{
+  match: Match;
+  scoreboard: InningsScoreboard[];
+  summaries: InningsSummary[];
+}> {
   return request(`/api/matches/${encodeURIComponent(matchId)}/scorecard`);
 }
 

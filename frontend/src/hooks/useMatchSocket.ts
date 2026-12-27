@@ -11,9 +11,27 @@ interface UseMatchSocketOptions {
   onCommentaryUpdate: (seq: number, commentary: string) => void;
   onChat: (message: ChatMessage) => void;
   onInningsSummary: (summary: InningsSummary) => void;
+  onLeaderboardUpdate?: () => void;
+  onMatchReset?: () => void;
 }
 
-const WS_BASE = import.meta.env.VITE_WS_URL || "ws://localhost:3001/ws";
+function resolveWsBase(): string {
+  if (import.meta.env.VITE_WS_URL) {
+    return import.meta.env.VITE_WS_URL;
+  }
+  if (
+    import.meta.env.PROD &&
+    typeof window !== "undefined" &&
+    window.location.port !== "5173" &&
+    window.location.port !== "4173"
+  ) {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${window.location.host}/ws`;
+  }
+  return "ws://localhost:3001/ws";
+}
+
+const WS_BASE = resolveWsBase();
 
 export function useMatchSocket({
   matchId,
@@ -23,6 +41,8 @@ export function useMatchSocket({
   onCommentaryUpdate,
   onChat,
   onInningsSummary,
+  onLeaderboardUpdate,
+  onMatchReset,
 }: UseMatchSocketOptions): { status: SocketStatus } {
   const [status, setStatus] = useState<SocketStatus>("disconnected");
   const seenSeqsRef = useRef<Set<number>>(new Set());
@@ -34,6 +54,8 @@ export function useMatchSocket({
     onCommentaryUpdate,
     onChat,
     onInningsSummary,
+    onLeaderboardUpdate,
+    onMatchReset,
   });
 
   useEffect(() => {
@@ -50,8 +72,10 @@ export function useMatchSocket({
       onCommentaryUpdate,
       onChat,
       onInningsSummary,
+      onLeaderboardUpdate,
+      onMatchReset,
     };
-  }, [onBall, onCommentaryUpdate, onChat, onInningsSummary]);
+  }, [onBall, onCommentaryUpdate, onChat, onInningsSummary, onLeaderboardUpdate, onMatchReset]);
 
   useEffect(() => {
     if (!matchId) {
@@ -99,9 +123,25 @@ export function useMatchSocket({
                 typeof Notification !== "undefined" &&
                 Notification.permission === "granted"
               ) {
-                new Notification("WICKET! Krikbuzz Live", {
-                  body: `${ball.batter} out (${ball.over}.${ball.ball_in_over}) — bowled by ${ball.bowler}`,
-                });
+                const title = "WICKET! Krikbuzz Live";
+                const body = `${ball.batsman} out (${ball.over_num}.${ball.ball_num}) — bowled by ${ball.bowler}`;
+                if ("serviceWorker" in navigator) {
+                  navigator.serviceWorker.ready
+                    .then((reg) => reg.showNotification(title, { body }))
+                    .catch(() => {
+                      try {
+                        new Notification(title, { body });
+                      } catch {
+                        // Notification unsupported in this context
+                      }
+                    });
+                } else {
+                  try {
+                    new Notification(title, { body });
+                  } catch {
+                    // Notification unsupported in this context
+                  }
+                }
               }
               break;
             }
@@ -125,6 +165,16 @@ export function useMatchSocket({
               if (summary && summary.summary) {
                 callbacksRef.current.onInningsSummary(summary);
               }
+              break;
+            }
+            case "leaderboard_update": {
+              callbacksRef.current.onLeaderboardUpdate?.();
+              break;
+            }
+            case "match_reset": {
+              seenSeqsRef.current.clear();
+              lastSeqRef.current = 0;
+              callbacksRef.current.onMatchReset?.();
               break;
             }
           }
