@@ -11,13 +11,13 @@ function isValidBucket(val: unknown): val is Bucket {
   return typeof val === 'string' && (VALID_BUCKETS as readonly string[]).includes(val);
 }
 
-function getBucketForRuns(runs: number): Bucket {
+export function getBucketForRuns(runs: number): Bucket {
   if (runs <= 5) return '0-5';
   if (runs <= 10) return '6-10';
   return '11+';
 }
 
-function calculatePoints(predicted: Bucket, actual: Bucket): number {
+export function calculatePoints(predicted: Bucket, actual: Bucket): number {
   if (predicted === actual) return 10;
   if (
     (predicted === '0-5' && actual === '6-10') ||

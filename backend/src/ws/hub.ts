@@ -7,6 +7,28 @@ interface ClientState {
   ws: WebSocket;
   matchId: string;
   lastSentSeq: number;
+  replaying: boolean;
+  pendingEvents: any[];
+}
+
+function sendEventToClient(client: ClientState, event: any): void {
+  if (client.ws.readyState !== WebSocket.OPEN) return;
+
+  if (event.type === 'match_reset') {
+    client.lastSentSeq = 0;
+    client.ws.send(JSON.stringify(event));
+    return;
+  }
+
+  const seq = typeof event.seq === 'number' ? event.seq : Number(event.seq);
+  if (event.type === 'ball' && !Number.isNaN(seq)) {
+    if (seq <= client.lastSentSeq) {
+      return;
+    }
+    client.lastSentSeq = seq;
+  }
+
+  client.ws.send(JSON.stringify({ ...event, ...(Number.isNaN(seq) ? {} : { seq }) }));
 }
 
 export function setupWebSocketHub(server: Server): WebSocketServer {
@@ -15,19 +37,20 @@ export function setupWebSocketHub(server: Server): WebSocketServer {
 
   subscribeMatchEvents((matchId, event) => {
     if (!event || typeof event !== 'object') return;
-    const seq = typeof event.seq === 'number' ? event.seq : Number(event.seq);
 
     for (const client of clients) {
       if (client.ws.readyState !== WebSocket.OPEN || client.matchId !== matchId) {
         continue;
       }
-      if (event.type === 'ball' && !Number.isNaN(seq)) {
-        if (seq <= client.lastSentSeq) {
-          continue;
+      if (client.replaying) {
+        if (event.type === 'match_reset') {
+          client.pendingEvents = [event];
+        } else {
+          client.pendingEvents.push(event);
         }
-        client.lastSentSeq = seq;
+        continue;
       }
-      client.ws.send(JSON.stringify({ ...event, ...(Number.isNaN(seq) ? {} : { seq }) }));
+      sendEventToClient(client, event);
     }
   });
 
@@ -46,6 +69,8 @@ export function setupWebSocketHub(server: Server): WebSocketServer {
       ws,
       matchId,
       lastSentSeq: since,
+      replaying: true,
+      pendingEvents: [],
     };
     clients.add(client);
 
@@ -69,6 +94,12 @@ export function setupWebSocketHub(server: Server): WebSocketServer {
       }
     } catch (err) {
       console.error('WS initial catch-up error:', err);
+    } finally {
+      for (const pending of client.pendingEvents) {
+        sendEventToClient(client, pending);
+      }
+      client.pendingEvents = [];
+      client.replaying = false;
     }
   });
 

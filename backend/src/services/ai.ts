@@ -102,7 +102,7 @@ const BLOCKED_TERMS = [
   'kys',
 ];
 
-function fallbackModerate(text: string): { allowed: boolean; reason?: string } {
+export function fallbackModerate(text: string): { allowed: boolean; reason?: string } {
   const lower = text.toLowerCase();
   for (const term of BLOCKED_TERMS) {
     const regex = new RegExp(`\\b${term.replace(/\s+/g, '\\s+')}\\b`, 'i');
@@ -149,7 +149,10 @@ export async function answerMatchQuestion(
   matchId: string,
   question: string
 ): Promise<string> {
-  const [scoreboard, ballsRes] = await Promise.all([
+  const [matchRes, scoreboard, ballsRes, summariesRes] = await Promise.all([
+    pool.query(`SELECT id, title, team_a, team_b, status, current_innings, total_overs FROM matches WHERE id = $1`, [
+      matchId,
+    ]),
     computeScoreboard(matchId),
     pool.query(
       `SELECT seq, innings, over_num, ball_num, batsman, bowler, runs_off_bat AS runs, extras, extra_type, is_wicket, wicket_type, dismissed_player, commentary
@@ -159,37 +162,60 @@ export async function answerMatchQuestion(
        LIMIT 120`,
       [matchId]
     ),
+    pool.query(`SELECT innings, summary, highlights FROM innings_summaries WHERE match_id = $1 ORDER BY innings ASC`, [
+      matchId,
+    ]),
   ]);
 
   const groundedData = {
+    match: matchRes.rows[0] ?? null,
     scoreboard,
+    inningsSummaries: summariesRes.rows,
     recentBalls: ballsRes.rows,
   };
 
   const client = getClient();
-  if (!client) {
-    const inn = scoreboard?.[scoreboard.length - 1];
-    if (!inn) {
-      return 'The match data does not have any recorded deliveries yet.';
+  if (client) {
+    try {
+      const systemInstruction =
+        'You are a strict cricket match data assistant. Answer ONLY from the provided JSON match data. Never invent numbers, players, venues, weather, toss results, or events not present in the JSON. If the provided match data cannot answer the question, explicitly state that the match data does not have that information.';
+      const res = await client.models.generateContent({
+        model: MODEL,
+        config: { systemInstruction },
+        contents: `Match Data:\n${JSON.stringify(groundedData)}\n\nQuestion: ${question}`,
+      });
+      const answer = res.text?.trim();
+      if (answer) return answer;
+    } catch (err) {
+      console.error('Gemini ask-the-match error:', err);
     }
-    return `Based on the match data: Innings ${inn.innings} is ${inn.runs}/${inn.wickets} in ${inn.overs} overs. (AI key not configured for detailed Q&A.)`;
   }
 
-  try {
-    const systemInstruction =
-      'You are a strict cricket match data assistant. Answer ONLY from the provided JSON match data. Never invent numbers, players, or events. If the provided match data cannot answer the question, explicitly state that the match data does not have that information.';
-    const res = await client.models.generateContent({
-      model: MODEL,
-      config: { systemInstruction },
-      contents: `Match Data:\n${JSON.stringify(groundedData)}\n\nQuestion: ${question}`,
-    });
-    const answer = res.text?.trim();
-    if (answer) return answer;
-  } catch (err) {
-    console.error('Gemini ask-the-match error:', err);
+  const inn = scoreboard?.[scoreboard.length - 1];
+  if (!inn) {
+    return 'The match data does not have any recorded deliveries yet.';
   }
 
-  return 'The match data does not have enough information or the AI service is currently unavailable.';
+  const q = question.toLowerCase();
+  if (q.includes('top scorer') || q.includes('most runs') || q.includes('highest')) {
+    const allBatsmen = scoreboard.flatMap((s) => s.batsmen);
+    const top = allBatsmen.sort((a, b) => b.runs - a.runs)[0];
+    if (top) {
+      return `Based on the stored match data, the top scorer is ${top.name} with ${top.runs} runs off ${top.balls} balls.`;
+    }
+  }
+  if (q.includes('wicket') || q.includes('bowler')) {
+    const allBowlers = scoreboard.flatMap((s) => s.bowlers);
+    const topBowl = allBowlers.sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0];
+    if (topBowl) {
+      return `Based on the stored match data, ${topBowl.name} leads the bowling with ${topBowl.wickets} wicket(s) for ${topBowl.runs} runs in ${topBowl.overs} overs.`;
+    }
+  }
+  if (q.includes('score') || q.includes('run rate') || q.includes('overs')) {
+    return `Innings ${inn.innings} is ${inn.runs}/${inn.wickets} in ${inn.overs} overs (CRR: ${inn.runRate}).`;
+  }
+
+  return `The match data only tracks deliveries and scoreboard stats (Innings ${inn.innings}: ${inn.runs}/${inn.wickets} in ${inn.overs} overs) and cannot answer that question.`;
 }
 
 export async function generateInningsSummary(
