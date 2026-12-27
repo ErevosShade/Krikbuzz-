@@ -35,6 +35,8 @@ A mobile-first, real-time cricket match centre engineered for sub-second WebSock
 
 ## 🚀 Quick Start
 
+See [SETUP.md](SETUP.md) for the complete local, production, and Render cloud setup guide.
+
 ### 1. Start PostgreSQL 16 & Redis 7
 ```bash
 docker compose up -d
@@ -61,10 +63,12 @@ npm install
 npm run dev
 ```
 
-### 5. Run Contract Tests
-With the backend running on `http://localhost:3001`:
+### 5. Run Tests
 ```bash
 cd backend
+npm run build
+npx tsx --test tests/unit.test.ts tests/concurrency_and_scale.test.ts
+# With the backend running on http://localhost:3001:
 npx tsx --test tests/contract.test.ts
 ```
 

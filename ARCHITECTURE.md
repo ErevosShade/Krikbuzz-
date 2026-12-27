@@ -35,10 +35,10 @@ flowchart LR
 ## Key Design Trade-offs & Walkthroughs
 
 ### 1. How a Reconnecting Fan Gets Missed Balls
-- Every ball in a match has a strictly increasing `seq` integer.
-- The client tracks `lastSentSeq` (the highest `seq` it has rendered).
-- On WebSocket reconnect (`WS /ws?matchId=<id>&since=<lastSentSeq>`) or REST catch-up (`GET /api/matches/:id/balls?since=<lastSentSeq>`), the server queries PostgreSQL for `seq > since ORDER BY seq ASC` and replays only missed balls.
-- The client deduplicates incoming `ball` and `ball_update` messages by `seq` so no duplicate deliveries appear in the feed.
+- Every ball in a match gets a strictly increasing `seq` integer, serialized per match with a PostgreSQL transaction-scoped advisory lock (`pg_advisory_xact_lock`).
+- The client tracks `lastSeqRef` (the highest `seq` it has rendered) and reconnects via `WS /ws?matchId=<id>&since=<lastSeq>` (or `GET /api/matches/:id/balls?since=<lastSeq>`).
+- On connection, the WebSocket hub marks the client as `replaying = true`, buffers any concurrent Redis Pub/Sub live events into `pendingEvents`, replays `seq > since ORDER BY seq ASC` from PostgreSQL, and then flushes `pendingEvents` skipping any `seq <= lastSentSeq`.
+- This guarantees missed balls are delivered strictly in order before live balls, and the client deduplicates `ball` and `commentary_update` frames by `seq`.
 
 ### 2. How We Stop the AI from Inventing Stats
 - `POST /api/matches/:id/ask` never lets Gemini answer from general cricket knowledge.
